@@ -2,7 +2,13 @@
 
 The [PRD](PRD.md) governs project operations. The [reader](contracts/loam-project-and-inspection.md) reads ordinary records offline. It requires no service or domain adapter. A snapshot lazily indexes records and answer ownership for a single projection. Refresh clears the indexes. Records can change between first reads of different files. This is a view of live data without transaction isolation.
 
-The [service](contracts/loam-service.md) accepts work on one event loop. Shared structural and semantic checks live in `loam.validation`. Other callers may use `validate_inputs`, `validate_limits`, `validate_rubric` and `usable_basis` with an error list. The [adapter](contracts/loam-adapter.md) supplies domain checks. Review handles survive refusal or failed staging. The engine writes the accepted record before exposing activity and consuming the review.
+The [service](contracts/loam-service.md) uses FastAPI on loopback and accepts work on one event loop. Shared structural and semantic checks live in `loam.validation`. Other callers may use `validate_inputs`, `validate_limits`, `validate_rubric` and `usable_basis` with an error list. The [adapter](contracts/loam-adapter.md) supplies domain checks. Review handles survive refusal or failed staging. The engine writes the accepted record before exposing activity and consuming the review.
+
+The service and installed callers share `loam.adapter.load`. The optional [workflow inspection interface](contracts/loam-adapter.md#optional-workflow-inspection) provides domain-specific scalar definitions and sample controls. A client can open recorded evidence without this capability. The adapter interprets the graph and controls. Loam resolves recorded files and preserves submissions.
+
+Review handles are process-local. Each process starts with an empty temporary review directory. A hard crash can leave inaccessible files in an earlier temporary directory. Acceptance stages the executable and companions under the new change before consuming the handle. Retry can refer to that retained source. The caller owns workspace retirement, selection and branch placement. An independent observation records what was asked. Only the caller knows whether it authorized a change to future criteria.
+
+The service reports configured builder and judge selections without probing the inference server. Capacity is keyed by model across projects. There is no separate endpoint capacity setting.
 
 Each job owns its deadline, scoped stop signals and capacity accounting. A terminal write failure keeps the computed result in memory and the activity visible for publication retry. Closing the process loses that retry. The engine never replays the operation.
 
@@ -14,7 +20,7 @@ The SDK keeps private transcripts under each project's `.loam/agents/config`. Lo
 
 Local token accounting assumes LM Studio includes cache hits in its input total. Bedrock reports uncached input, cache creation and cache reads separately. Loam records available counts and elapsed time without publishing dollar estimates. Historical costs remain readable.
 
-The builder submits a structured patch and changed controls. Loam applies them through the adapter and validates the result. Validation defects and pre-success execution defects resume the same session. An unsuccessful model attempt restores the candidate and controls together. The builder uses native SDK skills from the [adapter's local plugins](contracts/loam-adapter.md). It can copy a named template or reference on request. A large candidate enables SDK Read in its artifact directory. Adapter commissions keep simple mode and separate file assignments. The standard judge receives labelled images without tools.
+The builder receives small workflows inline and submits a structured patch and changed controls. Loam applies them through the adapter and validates the result. Validation defects and pre-success execution defects resume the same session. An unsuccessful model attempt restores the candidate and controls together. The builder uses native SDK skills from the [adapter's local plugins](contracts/loam-adapter.md). It can copy a named template or reference on request. A large candidate enables SDK Read in its artifact directory. Adapter commissions keep simple mode and separate file assignments. The standard judge receives labelled images without tools.
 
 ## Project activity
 
