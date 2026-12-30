@@ -67,7 +67,14 @@ to use a different port. Start only one service for the same projects.
 [Contract 3](docs/contracts/loam-service.md). Supply absolute project paths
 as strings and pass ordinary JSON dictionaries. The client raises
 `loam.client.Refused` with `.errors` for field corrections. HTTP clients can
-GET /status and POST the other call names with the same named arguments.
+GET /status and POST the other one-shot call names with the same named arguments.
+
+For live activity, use `async for message in client.stream(project)` or POST
+`/activity/stream` with the same project argument. Close the iterator when
+switching projects. Reconnect explicitly after an interruption. Replace the
+previous view from the initial snapshot and refresh evidence. Losing a stream
+says nothing about the outcome of accepted work. Restart an older service
+when idle to enable streaming.
 
 ```python
 from loam.client import Client

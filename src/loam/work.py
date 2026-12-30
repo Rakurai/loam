@@ -8,9 +8,8 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from . import models as m
-from .adapter import Assignment, Context, Validation
-from .agents import Facility
-from .diagnostics import fault
+from .adapter import Assignment, Context, ProgressStage, Validation
+from .diagnostics import fault, log
 from .job import Item, Job, Judge
 from .scoring import score, subjects
 from .storage import atomic, basis, bindings, copy, diff, now, uid, write
@@ -40,6 +39,7 @@ class Work(Job):
                 self.guard(o)
                 o.started_at = o.started_at or now()
                 o.phase = "Observing"
+                self.feed.phase(o.id, "scoring", "Scoring")
                 self.save(o)
                 self.active(o.id, True)
                 ctx = self.context(o, [], [])
@@ -52,6 +52,7 @@ class Work(Job):
                     continue
                 if source is None or source.ended_at:
                     break
+                self.feed.phase(o.id, "waiting", "Waiting for more subjects", wait="samples")
                 self.dirty.clear()
                 await self.dirty.wait()
             self.finish(o, "completed")
@@ -69,6 +70,7 @@ class Work(Job):
         parent = self.reader.change(c.parent) if c.parent else None
         b = basis(self.root, parent)
         c.started_at = now()
+        self.feed.phase(c.id, "constructing", "Constructing")
         c.phase = "Constructing"
         self.save(c)
         self.active(c.id, True)
@@ -109,6 +111,10 @@ class Work(Job):
                 self.finish(c, "failed")
                 return
 
+            self.feed.event(
+                c.id, "edits", f"Applied {len(sub.source['edits'])} edits", level="detail"
+            )
+
         async def check() -> Validation:
             if not candidate.exists():
                 return Validation(
@@ -127,14 +133,18 @@ class Work(Job):
             invalid: list[m.Diagnostic] = []
             if sub.kind == "instruction":
                 model = self.models["builder"]
-                facility = facility or Facility(
-                    self.root, c, model, self.limits, self.signals[c.id]
-                )
+                facility = facility or self.facility(c, model)
                 before = folder / "attempts" / str(attempt) / candidate.name
                 if attempt and candidate.exists():
                     copy(candidate, before)
                 started = now()
                 c.phase = "Correcting" if attempt else "Building"
+                self.feed.phase(
+                    c.id,
+                    "correction" if attempt else "building",
+                    f"{c.phase} · attempt {attempt + 1}",
+                    attempt=attempt + 1,
+                )
                 self.save(c)
                 try:
                     async with self.slot(c.id, "agents_per_model", model):
@@ -166,6 +176,13 @@ class Work(Job):
                                 message="Call start_from before submitting a new workflow.",
                             )
                         ]
+                    if not invalid:
+                        self.feed.event(
+                            c.id,
+                            "edits",
+                            f"Applied {len(result_edit.get('ops', []))} edits",
+                            level="detail",
+                        )
                     for issue in invalid:
                         issue.details["not_applied"] = True
                 finally:
@@ -185,9 +202,23 @@ class Work(Job):
                 retain()
             self.guard(c)
             c.phase = "Validating"
+            self.feed.phase(
+                c.id, "validation", "Validating", source=self.adapter_source, level="detail"
+            )
             self.save(c)
             result = Validation(diagnostics=invalid) if invalid else await check()
             self.guard(c)
+            if result.diagnostics or result.deferred:
+                self.feed.event(
+                    c.id,
+                    "warning",
+                    "Validation found issues or deferred checks",
+                    self.adapter_source,
+                )
+            else:
+                self.feed.event(
+                    c.id, "validated", "Validation passed", self.adapter_source, level="detail"
+                )
             objections = [x for x in result.diagnostics if x.category == "candidate"]
             if objections:
                 if repair and submissions < 3:
@@ -245,6 +276,8 @@ class Work(Job):
     ) -> list[m.Diagnostic]:
         key = self.primary.id
         lock = self.engine.slots.setdefault(("change", self.root, c.id), asyncio.Semaphore(1))
+        if lock.locked():
+            self.feed.phase(key, "waiting", "Waiting for prior execution", wait="execution")
         async with lock, self.slot(key, "executions_per_project", str(self.root)):
             self.guard(self.primary)
             scoring = run.settings["scoring"]
@@ -289,6 +322,10 @@ class Work(Job):
                 try:
                     res = await self.adapter.execute(ctx, spec, report)
                     run.limitation = res.limitation
+                    if res.limitation:
+                        self.feed.event(
+                            report.record_id, "warning", "Execution reported a limitation"
+                        )
                     if res.diagnostic:
                         run.diagnostics.append(res.diagnostic)
                 except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - keep failures scoped to the adapter or operation
@@ -341,8 +378,9 @@ class Work(Job):
                 run.diagnostics.append(
                     m.Diagnostic(category="other", message=run.limitation or "No usable draw")
                 )
-            self.finish(run, "stopped" if stopped else "completed" if done else "failed")
-            report.scoring()
+            with self.feed.handoff():
+                self.finish(run, "stopped" if stopped else "completed" if done else "failed")
+                report.scoring()
             return []
 
 
@@ -357,6 +395,15 @@ class RunReport:
         self.rubric = rubric
         self.provisional = run.origin == "construction"
         self.obs: m.Observation | None = None
+        account = ctx.queued
+
+        def queue(waiting: bool) -> None:
+            account(waiting)
+            item = work.feed.items.get(self.record_id)
+            if not waiting and item and item.wait == "target":
+                work.feed.phase(item.id, "queue_exit", "Awaiting target status", draw=item.draw)
+
+        ctx.queued = queue
 
     def scoring(self) -> None:
         if self.work.stop_all or self.work.expired or not self.rubric.questions:
@@ -392,7 +439,26 @@ class RunReport:
         self.run.samples.append(s)
         return s
 
-    def progress(self) -> None:
+    async def progress(
+        self,
+        draw: int,
+        stage: ProgressStage,
+        label: str | None = None,
+        value: int | None = None,
+        maximum: int | None = None,
+    ) -> None:
+        try:
+            self.work.feed.progress(
+                self.record_id, draw, stage, label, value, maximum, self.work.adapter_source
+            )
+        except Exception as exc:  # noqa: BLE001 - optional telemetry cannot fail a draw
+            log.warning("Progress unavailable for %s: %s", self.record_id, type(exc).__name__)
+
+    @property
+    def record_id(self) -> str:
+        return self.change.id if self.provisional else self.run.id
+
+    def save_progress(self) -> None:
         if not self.provisional:
             self.work.save(self.run)
             self.scoring()
@@ -401,7 +467,7 @@ class RunReport:
         # A submission can resolve to a cached repeat. Allocate an identity only
         # on an output or finished report. Preserve the submission either way.
         self.run.settings.setdefault("unrealized_submissions", {})[str(draw)] = evidence
-        self.progress()
+        self.save_progress()
 
     async def output(self, draw: int, path: Path, media_type: str) -> None:
         self.run.outputs.append(
@@ -412,7 +478,7 @@ class RunReport:
                 media_type=media_type,
             )
         )
-        self.progress()
+        self.save_progress()
 
     async def finished(
         self, draw: int, outcome: str, facts: dict[str, Any], diagnostics: list[m.Diagnostic]
@@ -428,4 +494,8 @@ class RunReport:
             self.work.publish(self.run)
             self.work.signals[self.run.id] = self.ctx.stop
             self.work.finish(self.change, "completed")
-        self.progress()
+        self.save_progress()
+        if outcome == "completed":
+            self.work.feed.phase(self.run.id, "sample_retained", "Retained", draw=draw)
+        else:
+            self.work.feed.phase(self.record_id, "sample_failed", "Failed", draw=draw)

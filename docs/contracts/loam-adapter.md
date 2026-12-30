@@ -140,7 +140,7 @@ Favor tools that inspect only relevant material and write results mechanically. 
 
 ### Optional live detail
 
-Await `progress` with the assigned draw number. `ProgressStage` is one of `submitting`, `accepted`, `queued`, `executing`, `cache`, `node`, `step`, `error`, `unavailable`, `retrieving`. Use safe display facts only. For comfy-opt the target reports queued, executing, cache, node, step and error. The adapter reports the remaining stages. Only report acceptance after confirmation. A submission record may describe a failed attempt. Leaving a queue alone cannot establish execution.
+Await `progress` with the assigned draw number. `ProgressStage` is one of `submitting`, `accepted`, `queued`, `executing`, `executed`, `cache`, `node`, `step`, `error`, `unavailable`, `retrieving`. Use safe display facts only. For comfy-opt the target reports queued, executing, executed, cache, node, step and error. The adapter reports the remaining stages. Only report acceptance after confirmation. A submission record may describe a failed attempt. Leaving a queue alone cannot establish execution.
 
 Each stage except step is a transition, clearing the prior reading. Identify a node by class and identifier, for example `progress(1, "node", "KSampler · node 5")`. Follow with `progress(1, "step", "KSampler · node 5", 18, 30)` to replace the node-local reading without adding history or restarting its clock. A second KSampler has its own node identifier and start. If visibility is lost, report `progress(1, "unavailable")` and continue normal checks and retrieval.
 

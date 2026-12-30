@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import models as m
+from .activity import Kind, Source
 from .adapter import Adapter, AgentAssignment, Context, Object
 from .agents import AgentInfrastructure, AgentLimit, Facility
 from .diagnostics import fault, log
@@ -28,13 +29,15 @@ class Job:
         self.engine = engine
         self.reader = r
         self.adapter = a
+        self.adapter_source: Source = "comfy-opt" if primary.adapter.name == "comfy-opt" else "Loam"
         self.primary = primary
         self.limits = limits
         self.dirty = asyncio.Event()
         self.observing: asyncio.Task[None] | None = None
         self.root = r.root
         self.models = engine.models()
-        self.live: dict[str, tuple[Item, str]] = {}
+        self.feed = engine.feeds[self.root]
+        self.live: dict[str, tuple[Item, Kind]] = {}
         self.pending: dict[str, Item] = {}
         self.signals: dict[str, asyncio.Event] = {}
         self.stop_all = False
@@ -57,6 +60,16 @@ class Job:
         )
         self.engine.jobs[self.root, item.id] = self
         self.signals[item.id] = asyncio.Event()
+        change_id = (
+            self.primary.id
+            if isinstance(self.primary, m.Change)
+            else self.primary.change
+            if isinstance(self.primary, m.Run)
+            else None
+        )
+        self.feed.start(
+            item.id, self.live[item.id][1], self.primary.id, self.primary.accepted_at, change_id
+        )
 
     def finish(
         self, item: Item, outcome: m.Outcome, diagnostic: m.Diagnostic | None = None
@@ -80,6 +93,8 @@ class Job:
             try:
                 write(self.root, item)
             except OSError as exc:
+                if self.feed.items[item.id].phase != "Retrying terminal write":
+                    self.feed.phase(item.id, "warning", "Retrying terminal write")
                 log.error("Terminal write of %s failed: %s", item.id, type(exc).__name__)
                 continue
             elapsed = (
@@ -95,6 +110,11 @@ class Job:
                 elapsed,
                 causes,
             )
+            if causes:
+                self.feed.event(
+                    item.id, "diagnostic", "Diagnostics · " + ", ".join(sorted(set(causes)))
+                )
+            self.feed.end(item.id, item.outcome or "failed", elapsed)
             del self.pending[item.id]
             self.live.pop(item.id, None)
             self.engine.jobs.pop((self.root, item.id), None)
@@ -135,12 +155,36 @@ class Job:
         count = self.engine.limits()["capacity"][name]
         sem = self.engine.slots.setdefault((name, identity), asyncio.Semaphore(count))
         self.active(key, False)
+        agent = name == "agents_per_model"
+        if sem.locked():
+            self.feed.phase(
+                key,
+                "waiting",
+                "Waiting for model capacity" if agent else "Waiting for execution capacity",
+                wait="model" if agent else "execution",
+            )
         async with sem:
             self.active(key, True)
+            if agent:
+                role = "Builder" if isinstance(self.live[key][0], m.Change) else "Judge"
+                self.feed.phase(key, "assigned", f"{role} assigned", source="Agents")
+            else:
+                self.feed.phase(key, "rendering", "Rendering")
             try:
                 yield
             finally:
                 self.active(key, False)
+
+    def facility(self, item: Item, model: str) -> Facility:
+        def notify(kind: str, label: str) -> None:
+            if kind in {"usage", "skill", "warning"}:
+                self.feed.event(
+                    item.id, kind, label, "Agents", "summary" if kind == "warning" else "detail"
+                )
+            else:
+                self.feed.phase(item.id, kind, label, source="Agents", level="detail")
+
+        return Facility(self.root, item, model, self.limits, self.signals[item.id], notify)
 
     def context(self, item: Item, paths: list[Path], writes: list[Path]) -> Context:
         def queued(value: bool) -> None:
@@ -175,8 +219,9 @@ class Job:
         while self.live.keys() - self.pending.keys():
             if self.remaining() <= 0:
                 self.expired = True
-                for s in self.signals.values():
-                    s.set()
+                for key, signal in self.signals.items():
+                    signal.set()
+                    self.feed.phase(key, "stopping", "Stopping · time limit")
                 self.dirty.set()
                 for task in (self.observing, self.task):
                     if task:
@@ -219,9 +264,10 @@ class Judge:
         model = j.models["judge"]
         async with j.slot(o.id, "agents_per_model", model):
             j.guard(o)
-            agent = Facility(j.root, o, model, j.limits, j.signals[o.id])
+            agent = j.facility(o, model)
             try:
                 return await agent.commission(assignment)
             finally:
                 self.model = agent.model
+                j.feed.phase(o.id, "scoring", "Scoring", level="detail")
                 j.active(o.id, True)

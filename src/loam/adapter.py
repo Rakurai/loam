@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from .models import Diagnostic, Method, Question, Subject
 
@@ -102,7 +102,30 @@ class Evidence:
     files: list[Path]
 
 
+type ProgressStage = Literal[
+    "submitting",
+    "accepted",
+    "queued",
+    "executing",
+    "executed",
+    "cache",
+    "node",
+    "step",
+    "error",
+    "unavailable",
+    "retrieving",
+]
+
+
 class ExecuteReport(Protocol):
+    async def progress(
+        self,
+        draw: int,
+        stage: ProgressStage,
+        label: str | None = None,
+        value: int | None = None,
+        maximum: int | None = None,
+    ) -> None: ...
     async def submitted(self, draw: int, evidence: Object) -> None: ...
     async def output(self, draw: int, path: Path, media_type: str) -> None: ...
     async def finished(

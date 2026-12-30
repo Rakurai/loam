@@ -392,3 +392,106 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
     )
     await task
     assert reader.change(cid).outcome == "completed"
+
+
+@pytest.mark.asyncio
+async def test_live_roots_follow_correction_and_scoring_without_changing_stop(project, monkeypatch):
+    from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock, UserMessage
+
+    from loam.activity import Activity
+
+    allow_reply = asyncio.Event()
+    scoring = asyncio.Event()
+    executing = asyncio.Event()
+    complete = asyncio.Event()
+
+    class SlowBuilder(Builder):
+        async def receive_response(self):
+            await allow_reply.wait()
+            yield AssistantMessage(
+                [ToolUseBlock("t", "Read", {"file_path": "private path"})], "local"
+            )
+            yield UserMessage([ToolResultBlock("t", "private result")])
+            async for message in super().receive_response():
+                yield message
+
+    class Render(Adapter):
+        async def execute(self, ctx, assignment, report):
+            if json.loads(assignment.artifact.read_text())["size"] == 377:
+                await report.finished(
+                    1, "failed", {}, [Diagnostic(category="candidate", message="unsupported size")]
+                )
+            elif assignment.first_number == 1:
+                await report.finished(1, "completed", {}, [])
+                await ctx.stop.wait()
+            else:
+                await report.progress(2, "queued")
+                ctx.queued(True)
+                await report.progress(2, "unavailable")
+                executing.set()
+                await complete.wait()
+                ctx.queued(False)
+                await report.finished(2, "completed", {}, [])
+            return ExecutionResult()
+
+        async def observe(self, ctx, questions, subjects, report):
+            scoring.set()
+            await ctx.stop.wait()
+
+    engine, reader, reviews = project
+    monkeypatch.setattr(agents, "ClaudeSDKClient", SlowBuilder)
+    adapter = Render()
+    feed = engine.feeds[reader.root]
+    messages = feed.messages()
+
+    async def wait_for(item_id, reason):
+        async for message in messages:
+            if isinstance(message, Activity):
+                for item in message.items:
+                    if item.id == item_id and item.wait == reason:
+                        return item
+        pytest.fail("Disconnected before the expected wait")
+
+    async with asyncio.timeout(4):
+        assert not (await anext(messages)).items
+        cid, task = start(
+            project,
+            adapter,
+            execution={"count": 2},
+            rubric={"questions": [{"id": "q", "measurement": "label"}]},
+        )
+        other, sibling = start(project, adapter)
+        queued = await wait_for(other, "model")
+        assert queued.state == "queued" and queued.root == other
+        live = {i.id: i for i in feed.snapshot().items}
+        assert live[cid].state == "active" and live[cid].wait is None
+        assert live[cid].source == "Agents" and live[cid].attempt == 1
+        allow_reply.set()
+        await scoring.wait()
+        await sibling
+        [run] = reader.runs(cid)
+        [obs] = reader.observations(change=cid)
+        snapshot = feed.snapshot()
+        assert {i.id for i in snapshot.items} == {run.id, obs.id}
+        assert all(i.root == cid and i.accepted_at == live[cid].accepted_at for i in snapshot.items)
+        assert any(e.kind == "correction" and e.root == cid for e in snapshot.history)
+        assert any(e.kind == "tool" and "Read" in e.label for e in snapshot.history)
+        assert any(e.kind == "usage" and "3 input tokens" in e.label for e in snapshot.history)
+        payload = snapshot.model_dump_json()
+        assert "unsupported size" not in payload and "private" not in payload
+        request = {"change": cid, "execution": {"count": 1, "scoring": "none"}}
+        later = engine.submit(reader, adapter, "execute", request, reviews)["id"]
+        independent = engine.jobs[reader.root, later].task
+        waiting = await wait_for(later, "execution")
+        assert waiting.root == later and waiting.change_id == cid
+        await messages.aclose()
+        assert engine.stop(reader.root, run.id)["signaled"] == [run.id]
+        await executing.wait()
+        live = {i.id: i for i in feed.snapshot().items}
+        assert live[later].wait == "target" and live[obs.id].state == "active"
+        assert engine.stop(reader.root, cid)["signaled"] == [obs.id]
+        complete.set()
+        await asyncio.gather(task, independent)
+        assert not feed.snapshot().items
+        assert reader.run(later).outcome == "completed"
+        assert reader.run(run.id).outcome == "stopped"

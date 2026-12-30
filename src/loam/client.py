@@ -1,9 +1,15 @@
 """Small, stateless loopback client."""
 
 import os
+from collections.abc import AsyncGenerator
 from typing import Any, Literal, overload
 
 import httpx
+from pydantic import TypeAdapter
+
+from .activity import Message
+
+_message = TypeAdapter(Message)
 
 type Object = dict[str, Any]
 
@@ -117,6 +123,20 @@ class Client:
 
     async def observe(self, project: str, request: Object) -> dict[str, str]:
         return await self.call("observe", project=project, request=request)
+
+    async def stream(self, project: str) -> AsyncGenerator[Message]:
+        """One connection. Reconnect explicitly and replace from the next snapshot."""
+        async with (
+            httpx.AsyncClient(base_url=self.url, trust_env=False, timeout=30) as http,
+            http.stream("POST", "/activity/stream", json={"project": project}) as r,
+        ):
+            if r.status_code == 422:
+                await r.aread()
+                raise Refused(r.json()["errors"])
+            r.raise_for_status()
+            async for line in r.aiter_lines():
+                if line.startswith("data:"):
+                    yield _message.validate_json(line[5:])
 
     async def activity(self, project: str) -> list[Object]:
         return await self.call("activity", project=project)

@@ -1,12 +1,15 @@
 """Expose installed plugin skills to the builder in SDK simple mode."""
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import SdkMcpTool, tool
 
 
-def skill_tools(plugins: list[Path]) -> list[SdkMcpTool[Any]]:
+def skill_tools(
+    plugins: list[Path], on_skill: Callable[[str], None] | None = None
+) -> list[SdkMcpTool[Any]]:
     skills: dict[str, str] = {}
     descriptions = []
     for plugin in plugins:
@@ -35,6 +38,8 @@ def skill_tools(plugins: list[Path]) -> list[SdkMcpTool[Any]]:
     )
     async def load_skill(args: dict[str, Any]) -> dict[str, Any]:
         content = skills.get(args["name"])
+        if content and on_skill:
+            on_skill(args["name"])
         return {
             "is_error": content is None,
             "content": [{"type": "text", "text": content or "Choose a listed skill."}],

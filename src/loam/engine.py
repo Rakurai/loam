@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 from . import models as m
 from .adapter import Adapter, Object
 from .client import Refused
+from .feed import Feed
 from .job import Item, Job
 from .reader import Reader
 from .review import ReviewStore, error
@@ -22,6 +24,7 @@ from .work import Work
 class Engine:
     def __init__(self, settings: Object):
         self.settings = settings
+        self.feeds: defaultdict[Path, Feed] = defaultdict(Feed)
         self.jobs: dict[tuple[Path, str], Job] = {}
         self.slots: dict[tuple[str, str] | tuple[str, Path, str], asyncio.Semaphore] = {}
 
@@ -119,6 +122,7 @@ class Engine:
         targets.difference_update(job.pending)
         for target in targets:
             job.signals[target].set()
+            job.feed.phase(target, "stopping", "Stopping")
             item = job.live[target][0]
             if not item.started_at and item is job.primary:
                 job.finish(item, "stopped")

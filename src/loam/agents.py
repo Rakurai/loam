@@ -12,6 +12,7 @@ import dataclasses
 import json
 import mimetypes
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import (
+    AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
     ClaudeSDKError,
@@ -30,11 +32,15 @@ from claude_agent_sdk import (
     ResultError,
     ResultMessage,
     ThinkingConfig,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
 )
 from pydantic import TypeAdapter
 
 from .adapter import AgentAssignment, Object
 from .builder import BuilderPrompt
+from .diagnostics import log as logger
 from .models import Change, Diagnostic, Record, Usage
 
 LOCAL_FAILURES = 2
@@ -110,8 +116,15 @@ class AgentStopped(AgentError):
 
 class Facility:
     def __init__(
-        self, root: Path, record: Record, model: str, limits: dict[str, Any], stop: asyncio.Event
+        self,
+        root: Path,
+        record: Record,
+        model: str,
+        limits: dict[str, Any],
+        stop: asyncio.Event,
+        notify: Callable[[str, str], None] | None = None,
     ) -> None:
+        self.notify = notify
         self.root = Path(root)
         self.record = record
         self._model = model
@@ -130,6 +143,13 @@ class Facility:
             if self._fallback
             else self._model
         )
+
+    def report(self, kind: str, label: str) -> None:
+        if self.notify:
+            try:
+                self.notify(kind, label)
+            except Exception as exc:  # noqa: BLE001 - telemetry must not affect retries
+                logger.warning("Agent activity unavailable: %s", type(exc).__name__)
 
     # -- public ------------------------------------------------------------
 
@@ -168,7 +188,14 @@ class Facility:
         objections: list[Diagnostic],
     ) -> Object:
         builder = BuilderPrompt(
-            self.root, change, candidate, controls, equipment, objections, must_keep
+            self.root,
+            change,
+            candidate,
+            controls,
+            equipment,
+            objections,
+            must_keep,
+            on_skill=lambda name: self.report("skill", f"Loaded {name}"),
         )
         # start_from is the only builder tool that can replace a file. A failed model
         # attempt cannot advance the next attempt's file or effective controls.
@@ -230,6 +257,16 @@ class Facility:
                 if local:
                     usage.cost_usd = None
                 self.record.usage.append(usage)
+                facts = [f"{usage.elapsed_ms / 1000:.2f}s"]
+                if usage.input_tokens is not None:
+                    facts.append(f"{usage.input_tokens} input tokens")
+                if usage.output_tokens is not None:
+                    facts.append(f"{usage.output_tokens} output tokens")
+                if usage.cost_usd is not None:
+                    facts.append(f"${usage.cost_usd:.4f}")
+                if not succeeded:
+                    self.report("warning", "Agent attempt ended without a result")
+                self.report("usage", " · ".join(facts))
                 if not succeeded and restore:
                     restore()
 
@@ -303,6 +340,9 @@ class Facility:
         async with ClaudeSDKClient(opts) as client:
             await client.query(_message(call) if call.images else call.prompt)
 
+            self.report("model_request", "Awaiting model response")
+            tools: set[str] = set()
+
             async def watch() -> None:
                 await self.stop.wait()
                 await client.interrupt()
@@ -311,6 +351,23 @@ class Facility:
             try:
                 async for msg in client.receive_response():
                     log.append(msg)
+                    if isinstance(msg, AssistantMessage):
+                        for block in msg.content:
+                            if isinstance(block, ToolUseBlock):
+                                tools.add(block.id)
+                                name = block.name.rsplit("__", 1)[-1]
+                                label = (
+                                    name if re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", name) else "tool"
+                                )
+                                self.report("tool", f"Requested {label}")
+                    if isinstance(msg, UserMessage) and isinstance(msg.content, list):
+                        for block in msg.content:
+                            if isinstance(block, ToolResultBlock) and block.tool_use_id in tools:
+                                tools.remove(block.tool_use_id)
+                                if block.is_error:
+                                    self.report("warning", "Tool returned an error")
+                                if not tools:
+                                    self.report("tool_result", "Awaiting agent response after tool")
                     if isinstance(msg, ResultMessage):
                         result = msg
                         _account(usage, result.usage or {}, result.total_cost_usd)

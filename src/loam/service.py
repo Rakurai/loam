@@ -3,6 +3,8 @@
 import json
 import os
 import tempfile
+from collections.abc import AsyncIterator
+from contextlib import aclosing
 from functools import lru_cache
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -12,13 +14,15 @@ from urllib.parse import urlparse
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from sse_starlette import EventSourceResponse, ServerSentEvent
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .adapter import Adapter, Object
 from .client import DEFAULT_URL, Refused
 from .diagnostics import fault
 from .engine import Engine
+from .feed import Feed
 from .models import Project
 from .reader import Reader, ReaderError
 from .review import ReviewStore, error
@@ -157,8 +161,19 @@ async def invoke(call: str, d: Object) -> object:
     raise error("request", "Unknown call")
 
 
+async def events(feed: Feed) -> AsyncIterator[ServerSentEvent]:
+    async with aclosing(feed.messages()) as messages:
+        async for message in messages:
+            yield ServerSentEvent(event=message.type, data=message.model_dump_json())
+
+
+@app.post("/activity/stream")
+async def stream(request: Request) -> Response:
+    return await post("activity/stream", request)
+
+
 @app.post("/{call}")
-async def post(call: str, request: Request) -> JSONResponse:
+async def post(call: str, request: Request) -> Response:
     origin = request.headers.get("origin")
     if origin and urlparse(origin).hostname not in {"localhost", "127.0.0.1", "::1"}:
         return JSONResponse({}, 403)
@@ -167,6 +182,13 @@ async def post(call: str, request: Request) -> JSONResponse:
             body = await request.json()
         except (json.JSONDecodeError, UnicodeError):
             raise error("request", "Expected JSON") from None
+        if call == "activity/stream":
+            path = Path(envelope("activity", body)["project"])
+            if not path.is_absolute():
+                raise error("project", "Provide an absolute directory")
+            root = path.resolve()
+            Reader(root)
+            return EventSourceResponse(events(engine.feeds[root]), send_timeout=3, ping=10)
         return JSONResponse(jsonable_encoder(await invoke(call, envelope(call, body))))
     except Refused as exc:
         return JSONResponse({"errors": exc.errors}, 422)
@@ -181,4 +203,6 @@ async def post(call: str, request: Request) -> JSONResponse:
 
 def main() -> None:
     url = urlparse(os.getenv("LOAM_URL", DEFAULT_URL))
-    uvicorn.run(app, host="127.0.0.1", port=url.port or 8771, access_log=False)
+    uvicorn.run(
+        app, host="127.0.0.1", port=url.port or 8771, access_log=False, timeout_graceful_shutdown=4
+    )

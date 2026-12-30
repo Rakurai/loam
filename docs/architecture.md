@@ -11,3 +11,19 @@ Work constructs the candidate and handles bounded builder correction. Each attem
 Logs identify operation IDs, causes, duration and unexpected failure sites without private exception arguments. Private SDK transcripts stay in the project. See the [setup instructions](../README.md) for configuration.
 
 The builder submits a structured patch and changed controls. Loam applies them through the adapter and validates the result. Validation defects and pre-success execution defects resume the same session. An unsuccessful model attempt restores the candidate and controls together. The SDK uses simple mode. Loam serves named skill files through a read-only tool and copies named templates or references on request. Commissioned judges can receive labelled images directly.
+
+## Project activity
+
+Each project has a transient feed owned by the service event loop. Jobs supply
+the original acceptance time and record ID to every attached item. Slot waits
+are observed at acquisition. The [adapter](contracts/loam-adapter.md#6-execute-and-report)
+supplies display detail separately from queue accounting. Agent telemetry uses
+SDK boundaries and installed skill names. It excludes prompts, results and
+transcript text. Progress never writes evidence.
+
+[Contract 3](contracts/loam-service.md#live-project-activity) defines replacement
+and history. A reader joins at snapshot creation without yielding the loop.
+Each subscriber can queue 256 messages. Overflow closes its stream. SSE
+transport sends time out after three seconds, including keepalives sent every
+ten seconds. Shutdown has a four-second grace limit. Polling and Stop use
+the original record and signal maps independently of the stream.

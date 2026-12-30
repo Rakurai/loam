@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -64,6 +65,7 @@ class BuilderPrompt:
         equipment: list[dict[str, Any]],
         objections: list[Diagnostic],
         must_keep: dict[str, Any],
+        on_skill: Callable[[str], None] | None = None,
     ) -> None:
         self._root = Path(root)
         self._candidate = Path(candidate)
@@ -103,7 +105,7 @@ class BuilderPrompt:
                 f"ref{i}": reader.change(cid) for i, cid in enumerate(change.references, 1)
             }
         names = [*(self._templates if is_new else ()), *self._references]
-        tools = skill_tools(plugins)
+        tools = skill_tools(plugins, on_skill)
         if names:
             tools.append(self._start_from_tool(names))
         if self._references:
