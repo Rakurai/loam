@@ -1,14 +1,15 @@
 """Read-only reader for Loam project directories (Contract 1, section 6).
 
-No service, adapter or model is needed. Every call re-reads the files, so a
-refresh needs no reopening. Unreadable records are skipped and listed in
-``Reader.problems``; direct lookups of an unreadable record raise.
+No service, adapter or model is needed. By default every call re-reads the
+files, so a refresh needs no reopening. ``Reader(root, snapshot=True)`` instead
+reads each record once until ``refresh()``. Unreadable records are skipped and
+listed by path in ``Reader.problems``; direct lookups of an unreadable record raise.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
@@ -22,6 +23,7 @@ from loam.models import (
     Files,
     Observation,
     Output,
+    PersistedProject,
     Problem,
     Project,
     Question,
@@ -74,10 +76,20 @@ def _available(a: Answer) -> bool:
 
 
 class Reader:
-    def __init__(self, project: Path | str):
+    def __init__(self, project: Path | str, snapshot: bool = False):
+        """With `snapshot`, each record is read once and each projection indexed
+        once until `refresh()`. Without it, every call reads the files again."""
         self.root: Path = Path(project).expanduser().resolve()
-        self.problems: list[Problem] = []
+        self.snapshot = snapshot
+        self._records: dict[Path, BaseModel | ReaderError] = {}
+        self._projections: dict[str, list[Any]] = {}
+        self._issues: dict[str, list[Problem]] = {}
         self.project: Project = self._open()
+
+    @property
+    def problems(self) -> list[Problem]:
+        """Unreadable records met by the latest scan of each record kind, one per path."""
+        return [p for _, found in sorted(self._issues.items()) for p in found]
 
     # ---- open / refresh -------------------------------------------------
 
@@ -87,18 +99,40 @@ class Reader:
             raise ReaderError("missing_file", "project directory not found", path=str(self.root))
         if not manifest.is_file():
             raise ReaderError("missing_file", "project.json absent", path="project.json")
-        return self._load(manifest, Project)
+        return self._load(manifest, PersistedProject)
 
     def refresh(self) -> Project:
+        self._records.clear()
+        self._projections.clear()
+        self._issues.clear()
         self.project = self._open()
         return self.project
 
+    def _projection[T](self, key: str, build: Callable[[], list[T]]) -> list[T]:
+        if not self.snapshot:
+            return build()
+        if key not in self._projections:
+            self._projections[key] = build()
+        return self._projections[key]
+
     def _load(self, path: Path, model: type[M]) -> M:
+        if self.snapshot and path in self._records:
+            cached = self._records[path]
+            if isinstance(cached, ReaderError):
+                raise cached
+            assert isinstance(cached, model)
+            return cached
         rel = self._rel(path)
         try:
-            return model.model_validate_json(path.read_text(encoding="utf-8"))
+            record = model.model_validate_json(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, ValidationError) as exc:
-            raise ReaderError("invalid_record", str(exc).splitlines()[0], path=rel) from exc
+            error = ReaderError("invalid_record", str(exc).splitlines()[0], path=rel)
+            if self.snapshot:
+                self._records[path] = error
+            raise error from exc
+        if self.snapshot:
+            self._records[path] = record
+        return record
 
     def _rel(self, path: Path) -> str:
         try:
@@ -108,20 +142,26 @@ class Reader:
 
     def _scan(self, pattern: str, model: type[M]) -> list[tuple[Path, M]]:
         found: list[tuple[Path, M]] = []
+        issues: dict[str, Problem] = {}
         for path in sorted(self.root.glob(pattern)):
             try:
                 found.append((path, self._load(path, model)))
             except ReaderError as exc:
-                self.problems.append(
-                    Problem(kind="invalid_record", path=exc.path, reason=exc.reason)
+                issues[self._rel(path)] = Problem(
+                    kind="invalid_record", path=self._rel(path), reason=exc.reason
                 )
+        self._issues[pattern] = list(issues.values())
         return found
 
     # ---- changes --------------------------------------------------------
 
     def changes(self) -> list[Change]:
-        self.problems = []
-        return _newest_first(c for _, c in self._scan("changes/*/change.json", Change))
+        return list(
+            self._projection(
+                "changes",
+                lambda: _newest_first(c for _, c in self._scan("changes/*/change.json", Change)),
+            )
+        )
 
     def roots(self) -> list[Change]:
         return [c for c in self.changes() if c.parent is None]
@@ -161,8 +201,8 @@ class Reader:
         chain = [self.change(id)]
         seen = {id}
         while chain[-1].parent is not None and chain[-1].parent not in seen:
-            seen.add(chain[-1].parent)  # type: ignore[arg-type]
-            chain.append(self._linked(chain[-1].parent, chain[-1].id))  # type: ignore[arg-type]
+            seen.add(chain[-1].parent)
+            chain.append(self._linked(chain[-1].parent, chain[-1].id))
         return chain
 
     def _linked(self, target: str, source: str) -> Change:
@@ -213,7 +253,10 @@ class Reader:
     # ---- runs -----------------------------------------------------------
 
     def _all_runs(self) -> list[Run]:
-        return _newest_first(r for _, r in self._scan("changes/*/runs/*/run.json", Run))
+        return self._projection(
+            "runs",
+            lambda: _newest_first(r for _, r in self._scan("changes/*/runs/*/run.json", Run)),
+        )
 
     def runs(self, change: str) -> list[Run]:
         self.change(change)
@@ -269,7 +312,10 @@ class Reader:
     # ---- observations ---------------------------------------------------
 
     def _all_observations(self) -> list[Observation]:
-        return _newest_first(o for _, o in self._scan("observations/*.json", Observation))
+        return self._projection(
+            "observations",
+            lambda: _newest_first(o for _, o in self._scan("observations/*.json", Observation)),
+        )
 
     def observation(self, id: str) -> Observation:
         path = self.root / "observations" / (self._safe(id) + ".json")
@@ -328,10 +374,20 @@ class Reader:
         """Definition equality: every Question field except the local ID."""
         return _canon(a.model_dump(exclude={"id"})) == _canon(b.model_dump(exclude={"id"}))
 
-    def _scoped(self, question: Question, subjects: Iterable[Subject]) -> list[tuple[Answer, str]]:
+    def _scoped(
+        self,
+        question: Question,
+        subjects: Iterable[Subject],
+        observations: Iterable[str] | None = None,
+    ) -> list[tuple[Answer, str]]:
         wanted = {s for s in subjects if s.kind == question.scope}
         out: list[tuple[Answer, str]] = []
-        for o in self._all_observations():
+        named = (
+            self._all_observations()
+            if observations is None
+            else [self.observation(i) for i in dict.fromkeys(observations)]
+        )
+        for o in named:
             local = {q.id: q for q in o.rubric.questions}
             for a in o.answers:
                 q = local.get(a.question)
@@ -348,21 +404,34 @@ class Reader:
                 best[a.subject] = a
         return best
 
-    def latest(self, question: Question, subjects: Iterable[Subject]) -> list[Answer]:
+    def latest(
+        self,
+        question: Question,
+        subjects: Iterable[Subject],
+        observations: Iterable[str] | None = None,
+    ) -> list[Answer]:
         """One available answer per subject: greatest time, ties to the greatest answer ID.
 
+        Only the named observation IDs are considered when given; an unknown ID raises.
         A later unavailable answer never hides an earlier value; see `newer_unavailable`.
         """
         subjects = list(subjects)
-        picked = self._pick([a for a, _ in self._scoped(question, subjects) if _available(a)])
+        scoped = self._scoped(question, subjects, observations)
+        picked = self._pick([a for a, _ in scoped if _available(a)])
         return [picked[s] for s in dict.fromkeys(subjects) if s in picked]
 
-    def newer_unavailable(self, question: Question, subjects: Iterable[Subject]) -> list[Answer]:
+    def newer_unavailable(
+        self,
+        question: Question,
+        subjects: Iterable[Subject],
+        observations: Iterable[str] | None = None,
+    ) -> list[Answer]:
         """Unavailable answers newer than the selected available one (or with none selected)."""
         subjects = list(subjects)
-        chosen = {a.subject: a for a in self.latest(question, subjects)}
+        observations = None if observations is None else list(observations)
+        chosen = {a.subject: a for a in self.latest(question, subjects, observations)}
         out: list[Answer] = []
-        for a, _ in self._scoped(question, subjects):
+        for a, _ in self._scoped(question, subjects, observations):
             if _available(a):
                 continue
             cur = chosen.get(a.subject)
@@ -392,6 +461,10 @@ class Reader:
                 raise ReaderError(
                     "invalid_record", f"subject {s.kind} outside scope {qdef.scope}", id=s.id
                 )
+        known = self._contained(self._all_runs())
+        for s in intended:
+            if s not in known:
+                raise ReaderError("unknown_id", f"no such {s.kind}", id=s.id)
         answer_ids = list(dict.fromkeys(answers))
         by_subject: dict[Subject, Answer] = {}
         for aid in answer_ids:
@@ -452,10 +525,10 @@ class Reader:
             tests = {
                 "eq": lambda v: v == ref,
                 "ne": lambda v: v != ref,
-                "lt": lambda v: v < ref,  # type: ignore[operator]
-                "le": lambda v: v <= ref,  # type: ignore[operator]
-                "gt": lambda v: v > ref,  # type: ignore[operator]
-                "ge": lambda v: v >= ref,  # type: ignore[operator]
+                "lt": lambda v: v < ref,
+                "le": lambda v: v <= ref,
+                "gt": lambda v: v > ref,
+                "ge": lambda v: v >= ref,
             }
             return sum(1 for v in values if tests[p](v)) / len(values)
         nums: list[float] = sorted(float(v) for v in values if _is_num(v))

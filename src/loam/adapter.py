@@ -83,6 +83,7 @@ class Assignment:
     first_number: int
     submitted_dir: Path
     outputs_dir: Path
+    output_scope: str
 
 
 @dataclass

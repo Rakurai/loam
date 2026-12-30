@@ -73,7 +73,7 @@ def resolve(root: Path, x: Any) -> Any:
 async def score(
     root: Path, adapter: Adapter, ctx: Context, record: Observation, save: Callable[[], None]
 ) -> None:
-    r = Reader(root)
+    r = Reader(root, snapshot=True)
     qs = {
         q.id: q.model_copy(update={"parameters": resolve(root, q.parameters)})
         for q in record.rubric.questions
@@ -83,7 +83,7 @@ async def score(
 
     class Report:
         async def answer(
-            self, subject: Subject, question: str, result: dict, method: Method
+            self, subject: Subject, question: str, result: dict[str, Any], method: Method
         ) -> None:
             if (subject, question) not in pending:
                 return

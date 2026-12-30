@@ -16,6 +16,7 @@ The following are Python calls. Names express responsibilities. Calls that perfo
 | --- | --- |
 | `describe()` | Identity, supported operations and declarations for review and validation |
 | `equipment(settings)` | A plain list of resources configured for this project |
+| `check_request(kind, request, settings)` | Field-specific objections to an invalid submission before acceptance |
 | `prepare(source, basis?)` | Captured executable, proposed controls, companions, warnings and unresolved fields |
 | `editable_copy(artifact, companions, controls)` | An independently editable copy at the assigned destination, with any limitations |
 | `apply_edits(candidate, edits)` | Exact result in the working area or a rejection identifying the offending edit |
@@ -26,6 +27,8 @@ The following are Python calls. Names express responsibilities. Calls that perfo
 Loam supplies each work call with the relevant project settings, read locations, any assigned write locations, applicable limits, remaining deadline and stop signal. Only accepted work can commission agents. Each invocation has its own context. Concurrent projects may use different servers. An adapter must never infer an active project, working directory, canvas or conversation from a previous invocation.
 
 Installed adapters are trusted. Loam assigns locations and does not enforce filesystem permissions. The adapter must treat the named basis, references and inputs as read-only. The adapter may write only the assigned capture, workspace destination, working candidate, scratch or run files for that call. It may use configured external services within the assignment. Loam alone assigns public identities, publishes records, computes file deltas and coordinates conflicting writes. A report conveys facts to Loam. It cannot publish a change, schedule another project operation or select a successor.
+
+`check_request` is a deterministic, side-effect-free call with no agent or network dependency. For create, update, change, execute and observe, return a list of `{field, message}` objections using dotted paths, or an empty list. A reviewed change includes the proposed `review_controls` alongside the submitted controls. Check required choices, references and control constraints. An unavailable execution dependency alone is never a reason to refuse.
 
 ### Values exchanged
 
@@ -41,7 +44,8 @@ Prepared = {artifact: Path?, inputs: Bindings, controls: Object,
 Validation = {checked: [string], diagnostics: [Diagnostic], deferred: [string]}
 
 Assignment = {artifact: Path, controls: Object, inputs: Bindings, count: integer,
-              first_number: integer, submitted_dir: Path, outputs_dir: Path}
+              first_number: integer, submitted_dir: Path, outputs_dir: Path,
+              output_scope: string}
 execute reports
     submitted(draw: integer, evidence: Object)
     output(draw: integer, path: Path, media_type: string)
@@ -126,6 +130,8 @@ Favor tools that inspect only relevant material and write results mechanically. 
 ## 6. Execute and report
 
 Loam supplies a fixed candidate, effective controls, bound data inputs, requested count, starting draw number and isolated submission and output locations. Use the same call for construction and later Execute. The adapter owns domain scheduling within that run. Loam owns the count already recorded for the change.
+
+`output_scope` is opaque, stable across executions of one change in its project directory and distinct across changes and project copies. Route managed outputs by this scope. Never derive change identity from assigned file paths. Report submitted settings even for a cached repeat. Report neither files nor completion for a wholly cached repeat. For a mixed draw, report only fresh files and explain cached branches in the limitation.
 
 Until one sample completes, submit only one draw at a time. A candidate defect before that point ends the call immediately after reporting the failure, leaving the remaining draws unqueued. Loam decides whether correction is allowed. After the first completion, attempt every remaining draw despite individual failures, subject to stop, limits, a sampling limitation or a blocker that prevents further execution.
 

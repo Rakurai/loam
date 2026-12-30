@@ -4,24 +4,28 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 from . import models as m
 from .adapter import Assignment, Validation
-from .engine import Job, Judge
+from .agents import AgentInfrastructure, AgentLimit, Facility, InvalidControls
+from .diagnostics import fault
+from .engine import Item, Job, Judge
 from .scoring import score, subjects
 from .storage import atomic, basis, bindings, copy, diff, now, uid, write
 
 
 class Work(Job):
     obs: m.Observation | None = None
-    observing: asyncio.Task | None = None
+    observing: asyncio.Task[None] | None = None
     run: m.Run
     rubric: m.Rubric
 
-    def save(self, item):
+    def save(self, item: Item) -> None:
         write(self.root, item)
 
-    async def perform(self):
+    async def perform(self) -> None:
         p = self.primary
         self.guard(p)
         if isinstance(p, m.Change):
@@ -36,7 +40,7 @@ class Work(Job):
         if self.observing:
             await self.observing
 
-    async def observe(self, o: m.Observation):
+    async def observe(self, o: m.Observation) -> None:
         try:
             while True:
                 self.guard(o)
@@ -61,18 +65,19 @@ class Work(Job):
             if self.signals[o.id].is_set() and not self.expired:
                 self.finish(o, "stopped")
             else:
-                self.finish(
-                    o,
-                    "failed",
-                    m.Diagnostic(
-                        category="limit" if self.expired else "other",
-                        message=str(exc) or "Observation interrupted",
-                    ),
-                )
+                if self.expired or isinstance(exc, AgentLimit):
+                    issue = m.Diagnostic(
+                        category="limit", message="Observation allowance exhausted"
+                    )
+                elif isinstance(exc, AgentInfrastructure):
+                    issue = m.Diagnostic(category="infrastructure", message=str(exc))
+                else:
+                    issue = fault("Observation", o.id, exc)
+                self.finish(o, "failed", issue)
         finally:
             self.active(o.id, False)
 
-    def scoring(self):
+    def scoring(self) -> None:
         if self.stop_all or self.expired or not self.rubric.questions:
             return
         pairs = subjects(self.run, self.rubric)
@@ -96,7 +101,7 @@ class Work(Job):
             self.save(self.obs)
             self.dirty.set()
 
-    async def construct(self, c: m.Change):
+    async def construct(self, c: m.Change) -> None:
         sub = c.submission
         folder = self.root / "changes" / c.id
         parent = self.reader.change(c.parent) if c.parent else None
@@ -124,7 +129,7 @@ class Work(Job):
         controls = sub.controls.copy()
         controls_file = folder / "controls.json"
 
-        def retain():
+        def retain() -> None:
             if candidate.exists():
                 atomic(controls_file, controls)
                 c.artifact = str(candidate.relative_to(self.root))
@@ -154,9 +159,8 @@ class Work(Job):
         for attempt in range(self.limits.get("correction_rounds", 0) + 1):
             self.guard(c)
             repair = sub.kind == "instruction" and attempt < self.limits.get("correction_rounds", 0)
+            invalid: m.Diagnostic | None = None
             if sub.kind == "instruction":
-                from .agents import Facility
-
                 model = self.models["builder"]
                 facility = facility or Facility(
                     self.root, c, model, self.limits, self.signals[c.id]
@@ -178,6 +182,8 @@ class Work(Job):
                             check,
                             objections,
                         )
+                except InvalidControls as exc:
+                    invalid = m.Diagnostic(category="candidate", message=str(exc))
                 finally:
                     self.active(c.id, True)
                     retain()
@@ -195,7 +201,7 @@ class Work(Job):
             self.guard(c)
             c.phase = "Validating"
             self.save(c)
-            result = await check()
+            result = Validation(diagnostics=[invalid]) if invalid else await check()
             self.guard(c)
             objections = [x for x in result.diagnostics if x.category == "candidate"]
             if objections:
@@ -273,6 +279,7 @@ class Work(Job):
                 n,
                 path / "submitted",
                 path / "outputs",
+                output_scope=uuid5(NAMESPACE_URL, f"{self.root.as_uri()}/{c.id}").hex,
             )
             for p in [spec.submitted_dir, spec.outputs_dir]:
                 p.mkdir(parents=True, exist_ok=True)
@@ -297,12 +304,21 @@ class Work(Job):
                             m.Diagnostic(category="limit", message="Work allowance exhausted")
                         )
                     elif not ctx.stop.is_set():
-                        run.diagnostics.append(
-                            m.Diagnostic(
-                                category="infrastructure",
-                                message=str(exc) or "Interrupted execution",
-                            )
+                        run.diagnostics.append(fault("Execution", run.id, exc))
+            for sample in run.samples:
+                if sample.outcome is None:
+                    sample.outcome = "failed"
+                    run.diagnostics.append(
+                        m.Diagnostic(
+                            category="limit"
+                            if self.expired
+                            else "stop"
+                            if ctx.stop.is_set()
+                            else "other",
+                            subject=sample.id,
+                            message="Draw interrupted before completion",
                         )
+                    )
             done = any(s.outcome == "completed" for s in run.samples)
             defects = [
                 x
@@ -333,17 +349,22 @@ class Work(Job):
         for s in self.run.samples:
             if s.number == draw:
                 return s
-        s = m.Sample(id=uid(), number=draw)
+        submissions = self.run.settings.get("unrealized_submissions", {})
+        s = m.Sample(id=uid(), number=draw, submitted=submissions.pop(str(draw), {}))
+        if not submissions:
+            self.run.settings.pop("unrealized_submissions", None)
         self.run.samples.append(s)
         return s
 
-    def progress(self):
+    def progress(self) -> None:
         if not self.provisional:
             self.save(self.run)
             self.scoring()
 
-    async def submitted(self, draw: int, evidence: dict) -> None:
-        self.sample(draw).submitted = evidence
+    async def submitted(self, draw: int, evidence: dict[str, Any]) -> None:
+        # A submission can resolve to a cached repeat. Allocate an identity only
+        # on an output or finished report. Preserve the submission either way.
+        self.run.settings.setdefault("unrealized_submissions", {})[str(draw)] = evidence
         self.progress()
 
     async def output(self, draw: int, path: Path, media_type: str) -> None:
@@ -358,7 +379,7 @@ class Work(Job):
         self.progress()
 
     async def finished(
-        self, draw: int, outcome: str, facts: dict, diagnostics: list[m.Diagnostic]
+        self, draw: int, outcome: str, facts: dict[str, Any], diagnostics: list[m.Diagnostic]
     ) -> None:
         s = self.sample(draw)
         s.outcome = "completed" if outcome == "completed" else "failed"

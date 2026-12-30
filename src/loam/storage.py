@@ -5,6 +5,7 @@ import json
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from .adapter import Basis, Bindings
@@ -19,11 +20,14 @@ def uid() -> str:
     return uuid4().hex
 
 
-def read_json(path: Path) -> dict:
-    return json.loads(path.read_text())
+def read_json(path: Path) -> dict[str, Any]:
+    value = json.loads(path.read_text())
+    if not isinstance(value, dict):
+        raise TypeError("Expected a JSON object")
+    return value
 
 
-def atomic(path: Path, data: dict) -> None:
+def atomic(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(exist_ok=True, parents=True)
     temp = path.with_name("." + uid())
     temp.write_text(json.dumps(data, indent=2, allow_nan=False, ensure_ascii=False) + "\n")

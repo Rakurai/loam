@@ -1,26 +1,28 @@
 """Contract 3. The process owns accepted work after the response."""
 
+import json
 import os
 import tempfile
 from functools import lru_cache
 from importlib.metadata import entry_points
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
-import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .adapter import Adapter
+from .adapter import Adapter, Object
 from .client import DEFAULT_URL, Refused
+from .diagnostics import fault
 from .engine import Engine
 from .models import Project
 from .reader import Reader, ReaderError
 from .review import ReviewStore, error
-from .storage import atomic, read_json, write
+from .storage import atomic, read_json, uid, write
 
 app = FastAPI()
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
@@ -36,21 +38,63 @@ def load(name: str) -> Adapter:
     matches = list(entry_points(group="loam.adapters", name=name))
     if len(matches) != 1:
         raise error("adapter", f"Missing or ambiguous adapter {name}")
-    return matches[0].load()()
+    adapter: Adapter = matches[0].load()()
+    return adapter
 
 
 @app.get("/status")
-def status() -> dict:
+def status() -> Object:
     adapters = []
     for name in sorted({x.name for x in entry_points(group="loam.adapters")}):
         try:
             adapters.append({"name": name, "revision": load(name).describe()["revision"]})
         except Exception as exc:  # noqa: BLE001 - keep failures scoped to the adapter or operation
-            adapters.append({"name": name, "error": str(exc)})
+            adapters.append({"name": name, "error": fault("Adapter discovery", uid(), exc).message})
     return {"ready": True, "adapters": adapters}
 
 
-async def invoke(call: str, d: dict):
+_REQUIRED = {
+    "describe": ("adapter",),
+    "models": (),
+    "limits": (),
+    "configure": (),
+    "create": ("project", "name", "adapter"),
+    "update": ("project",),
+    "activity": ("project",),
+    "stop": ("project", "id"),
+    "discard": ("project", "handle"),
+    "equipment": ("project",),
+    "prepare": ("project", "source"),
+    "editable_copy": ("project", "change", "destination"),
+    **{kind: ("project", "request") for kind in ("change", "execute", "observe")},
+}
+
+
+def envelope(call: str, body: Any) -> Object:
+    if call not in _REQUIRED:
+        raise error("request", "Unknown call")
+    if not isinstance(body, dict):
+        raise error("request", "Expected a JSON object")
+    for field in _REQUIRED[call]:
+        if field in ("request", "source"):
+            if not isinstance(body.get(field), dict):
+                raise error(field, "Expected an object")
+        elif not isinstance(body.get(field), str) or not body[field].strip():
+            raise error(field, "Expected nonempty text")
+    for field in ("settings", "defaults", "models", "limits"):
+        if body.get(field) is not None and not isinstance(body[field], dict):
+            raise error(field, "Expected an object")
+    if call == "prepare":
+        source = body["source"]
+        key = "submission_of" if "submission_of" in source else "path"
+        if not isinstance(source.get(key), str) or not source[key]:
+            raise error(f"source.{key}", "Expected nonempty text")
+        if body.get("parent") is not None and not isinstance(body["parent"], str):
+            raise error("parent", "Expected a change ID")
+    return body
+
+
+async def invoke(call: str, d: Object) -> object:
     if call == "describe":
         return load(d["adapter"]).describe()
     if call == "models":
@@ -88,7 +132,7 @@ async def invoke(call: str, d: dict):
             raise Refused(issues)
         write(root, p)
         return p
-    reader = Reader(root)
+    reader = Reader(root, snapshot=True)
     if call == "activity":
         return engine.activity(root)
     if call == "stop":
@@ -114,16 +158,25 @@ async def invoke(call: str, d: dict):
 
 
 @app.post("/{call}")
-async def post(call: str, request: Request):
+async def post(call: str, request: Request) -> JSONResponse:
     origin = request.headers.get("origin")
     if origin and urlparse(origin).hostname not in {"localhost", "127.0.0.1", "::1"}:
         return JSONResponse({}, 403)
     try:
-        return jsonable_encoder(await invoke(call, await request.json()))
+        try:
+            body = await request.json()
+        except (json.JSONDecodeError, UnicodeError):
+            raise error("request", "Expected JSON") from None
+        return JSONResponse(jsonable_encoder(await invoke(call, envelope(call, body))))
     except Refused as exc:
         return JSONResponse({"errors": exc.errors}, 422)
-    except (OSError, ReaderError, ValueError, TypeError, KeyError, httpx.HTTPError) as exc:
-        return JSONResponse({"errors": [{"field": "request", "message": str(exc)}]}, 422)
+    except ReaderError as exc:
+        if exc.kind in ("unknown_id", "missing_file"):
+            field = "project" if exc.kind == "missing_file" else "request"
+            return JSONResponse({"errors": [{"field": field, "message": exc.reason}]}, 422)
+        return JSONResponse({"error": fault("Project read", uid(), exc).message}, 500)
+    except Exception as exc:  # noqa: BLE001 - sanitized HTTP error boundary
+        return JSONResponse({"error": fault("Service call", uid(), exc).message}, 500)
 
 
 def main() -> None:

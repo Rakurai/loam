@@ -20,8 +20,10 @@ from typing import Any
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    ClaudeSDKError,
     PermissionResultAllow,
     PermissionResultDeny,
+    ResultError,
     ResultMessage,
     create_sdk_mcp_server,
     tool,
@@ -53,6 +55,14 @@ class AgentError(Exception):
 
 class AgentLimit(AgentError):
     """The aggregate turn allowance for a conversation is exhausted."""
+
+
+class AgentInfrastructure(AgentError):
+    """An external model or SDK process was unavailable."""
+
+
+class InvalidControls(Exception):
+    """A builder left an unreadable controls file."""
 
 
 class AgentStopped(AgentError):
@@ -118,7 +128,10 @@ class Facility:
         cfile.write_text(json.dumps(controls, indent=2, sort_keys=True))
 
         async def check(_: dict[str, Any]) -> dict[str, Any]:
-            _reload(cfile, controls)
+            try:
+                _reload(cfile, controls)
+            except InvalidControls as exc:
+                return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
             v = await validate()
             return {"content": [{"type": "text", "text": _describe(v)}]}
 
@@ -225,9 +238,15 @@ class Facility:
                 )
             except (AgentStopped, AgentLimit):
                 raise
-            except (AgentError, TimeoutError, Exception) as exc:
+            except (AgentError, TimeoutError, ClaudeSDKError, ConnectionError) as exc:
+                if self.stop.is_set():
+                    raise AgentStopped("stopped") from exc
+                if isinstance(exc, ResultError) and exc.subtype == "error_max_turns":
+                    raise AgentLimit("Agent turn allowance reached") from exc
                 if not (local and os.environ.get("LOAM_FALLBACK_MODEL")):
-                    raise exc if isinstance(exc, AgentError) else AgentError(str(exc)) from exc
+                    if isinstance(exc, AgentError):
+                        raise
+                    raise AgentInfrastructure("Agent service unavailable") from exc
                 self._local_failures += 1
                 if self._local_failures >= LOCAL_FAILURES:
                     self._fallback = True
@@ -268,9 +287,6 @@ class Facility:
                 "ANTHROPIC_BASE_URL": "",
                 "CLAUDE_CODE_SIMPLE": "1",
                 "ANTHROPIC_API_KEY": "",
-                "AWS_PROFILE": "default",
-                "AWS_REGION": "us-east-1",
-                "AWS_DEFAULT_REGION": "us-east-1",
             }
         elif local:
             env = {
@@ -331,6 +347,7 @@ class Facility:
                     log.append(msg)
                     if isinstance(msg, ResultMessage):
                         result = msg
+                        _account(usage, result)
             finally:
                 watcher.cancel()
                 self._save(key, usage, opts.resume, log, result)
@@ -340,9 +357,10 @@ class Facility:
             raise AgentError("no result from agent")
         self._sessions[key] = result.session_id
         self._turns[key] = used + (result.num_turns or 0)
-        _account(usage, result)
         if result.subtype == "error_max_turns":
             raise AgentLimit(f"agent turn allowance of {cap} reached")
+        if result.is_error and result.subtype == "error_during_execution":
+            raise AgentInfrastructure("Agent could not complete execution")
         if result.is_error or not isinstance(result.structured_output, dict):
             raise AgentError(f"agent failed: {result.subtype}")
         return dict(result.structured_output)
@@ -407,11 +425,12 @@ def _seconds() -> float | None:
 def _reload(cfile: Path, controls: dict[str, Any]) -> None:
     try:
         data = json.loads(cfile.read_text())
-    except (OSError, ValueError):
-        return
-    if isinstance(data, dict):
-        controls.clear()
-        controls.update(data)
+    except (OSError, ValueError) as exc:
+        raise InvalidControls("Repair the controls file. Expected a readable JSON object.") from exc
+    if not isinstance(data, dict):
+        raise InvalidControls("Repair the controls file. Expected a JSON object.")
+    controls.clear()
+    controls.update(data)
 
 
 def _describe(v: Validation) -> str:

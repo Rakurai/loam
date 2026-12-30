@@ -6,12 +6,26 @@ records can be constructed tersely; identity and acceptance fields are required.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 Value = bool | int | float | str
 Outcome = Literal["completed", "failed", "stopped"]
+
+
+def _offset_timestamp(value: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("Use an ISO 8601 timestamp") from None
+    if parsed.tzinfo is None:
+        raise ValueError("Include a UTC offset in the timestamp")
+    return value
+
+
+Timestamp = Annotated[str, AfterValidator(_offset_timestamp)]
 
 
 class Model(BaseModel):
@@ -24,10 +38,17 @@ class Adapter(Model):
 
 
 class Project(Model):
-    name: str = ""
-    adapter: str = ""
+    name: str
+    adapter: str
     settings: dict[str, Any] = Field(default_factory=dict)
     defaults: dict[str, Any] = Field(default_factory=dict)
+
+
+class PersistedProject(Project):
+    """A project as read from disk, where both identifying facts are nonblank."""
+
+    name: str = Field(pattern=r"\S")
+    adapter: str = Field(pattern=r"\S")
 
 
 class PathRef(Model):
@@ -65,13 +86,25 @@ class Record(Model):
 
     id: str
     adapter: Adapter
-    accepted_at: str
-    started_at: str | None = None
-    ended_at: str | None = None
+    accepted_at: Timestamp
+    started_at: Timestamp | None = None
+    ended_at: Timestamp | None = None
     outcome: Outcome | None = None
     phase: str = ""
     diagnostics: list[Diagnostic | DiagnosticRef] = Field(default_factory=list)
     usage: list[Usage] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _lifecycle(self) -> Record:
+        if (self.ended_at is None) != (self.outcome is None):
+            raise ValueError("A record has both ended_at and outcome, or neither")
+        if self.ended_at is not None:
+            if self.started_at is None:
+                if self.outcome != "stopped":
+                    raise ValueError("Only a stopped record can end without starting")
+            elif datetime.fromisoformat(self.ended_at) < datetime.fromisoformat(self.started_at):
+                raise ValueError("ended_at precedes started_at")
+        return self
 
     @property
     def unfinished(self) -> bool:
@@ -147,8 +180,8 @@ class Correction(Model):
     number: int
     cause: Diagnostic
     diff: list[FileDelta] = Field(default_factory=list)
-    started_at: str
-    ended_at: str | None = None
+    started_at: Timestamp
+    ended_at: Timestamp | None = None
 
 
 class Change(Record):
@@ -214,10 +247,16 @@ class Answer(Model):
     id: str
     subject: Subject
     question: str
-    at: str
+    at: Timestamp
     method: Method = Field(default_factory=Method)
     value: Value | None = None
-    unavailable: str | None = None
+    unavailable: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _one_outcome(self) -> Answer:
+        if (self.value is None) == (self.unavailable is None):
+            raise ValueError("Give either a value or an unavailable reason, not both or neither")
+        return self
 
 
 class Observation(Record):
