@@ -1,0 +1,8 @@
+{
+  "name": "Program",
+  "adapter": "example-program",
+  "settings": {},
+  "defaults": {
+    "count": 1
+  }
+}

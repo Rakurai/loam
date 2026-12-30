@@ -1,0 +1,39 @@
+{
+  "id": "r2",
+  "adapter": {
+    "name": "example-program",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:07Z",
+  "started_at": "2026-01-01T00:00:07Z",
+  "ended_at": "2026-01-01T00:00:09Z",
+  "outcome": "completed",
+  "phase": "finished",
+  "diagnostics": [],
+  "usage": [],
+  "change": "P",
+  "origin": "execute",
+  "requested": 1,
+  "inputs": {},
+  "settings": {
+    "limits": {
+      "seconds": 60
+    }
+  },
+  "samples": [
+    {
+      "id": "s3",
+      "number": 3,
+      "outcome": "completed",
+      "submitted": {
+        "artifact": "changes/P/artifact",
+        "entry": "main.py"
+      },
+      "facts": {
+        "exit_status": 0
+      }
+    }
+  ],
+  "outputs": [],
+  "limitation": null
+}

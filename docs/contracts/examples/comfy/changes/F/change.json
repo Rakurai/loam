@@ -1,0 +1,133 @@
+{
+  "id": "F",
+  "adapter": {
+    "name": "comfy-opt",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:19Z",
+  "started_at": "2026-01-01T00:00:19Z",
+  "ended_at": "2026-01-01T00:00:29Z",
+  "outcome": "completed",
+  "phase": "finished",
+  "diagnostics": [],
+  "usage": [
+    {
+      "role": "builder",
+      "model": "example-builder",
+      "elapsed_ms": 2200,
+      "input_tokens": 540,
+      "output_tokens": null,
+      "cost_usd": null
+    }
+  ],
+  "parent": "E",
+  "references": [],
+  "submission": {
+    "kind": "instruction",
+    "source": {
+      "instruction": "Add two layers of grain. Fix the first seed at 7 and increment the second from 40. Save the image and a red-channel mask."
+    },
+    "context": "",
+    "inputs": {},
+    "controls": {
+      "randomness": [],
+      "frozen": []
+    },
+    "summary": null,
+    "execution": {
+      "count": 3,
+      "inputs": {},
+      "scoring": "original"
+    },
+    "limits": {
+      "seconds": 60,
+      "correction_rounds": 2,
+      "agent_turns": 12
+    }
+  },
+  "rubric": {
+    "questions": [
+      {
+        "id": "color",
+        "text": "Is there visible colored grain compared with the blank reference?",
+        "scope": "output",
+        "type": "boolean",
+        "method": "judge",
+        "measurement": null,
+        "unit": null,
+        "parameters": {
+          "reference": {
+            "location": "project",
+            "path": "changes/E/runs/r2/outputs/card_00001_.png"
+          }
+        },
+        "min": null,
+        "max": null,
+        "choices": []
+      },
+      {
+        "id": "texture",
+        "text": "Describe the texture.",
+        "scope": "output",
+        "type": "text",
+        "method": "judge",
+        "measurement": null,
+        "unit": null,
+        "parameters": {},
+        "min": null,
+        "max": null,
+        "choices": []
+      }
+    ],
+    "summaries": [
+      {
+        "id": "colored",
+        "question": "color",
+        "operation": "fraction",
+        "predicate": {
+          "op": "eq",
+          "value": true
+        }
+      }
+    ]
+  },
+  "artifact": "changes/F/artifact/workflow.json",
+  "controls": "changes/F/controls.json",
+  "companions": [
+    {
+      "role": "layout",
+      "path": "changes/F/companions/layout.json"
+    }
+  ],
+  "diff": [
+    {
+      "path": "workflow.json",
+      "action": "modify",
+      "patch": "--- a/workflow.json\n+++ b/workflow.json\n@@ -12,10 +12,61 @@\n     \"class_type\": \"SaveImage\",\n     \"inputs\": {\n       \"images\": [\n-        \"1\",\n+        \"4\",\n         0\n       ],\n       \"filename_prefix\": \"card\"\n     }\n+  },\n+  \"3\": {\n+    \"class_type\": \"ImageAddNoise\",\n+    \"inputs\": {\n+      \"image\": [\n+        \"1\",\n+        0\n+      ],\n+      \"seed\": 7,\n+      \"strength\": 0.1\n+    }\n+  },\n+  \"4\": {\n+    \"class_type\": \"ImageAddNoise\",\n+    \"inputs\": {\n+      \"image\": [\n+        \"3\",\n+        0\n+      ],\n+      \"seed\": 40,\n+      \"strength\": 0.3\n+    }\n+  },\n+  \"5\": {\n+    \"class_type\": \"ImageToMask\",\n+    \"inputs\": {\n+      \"image\": [\n+        \"4\",\n+        0\n+      ],\n+      \"channel\": \"red\"\n+    }\n+  },\n+  \"6\": {\n+    \"class_type\": \"MaskToImage\",\n+    \"inputs\": {\n+      \"mask\": [\n+        \"5\",\n+        0\n+      ]\n+    }\n+  },\n+  \"7\": {\n+    \"class_type\": \"SaveImage\",\n+    \"inputs\": {\n+      \"images\": [\n+        \"6\",\n+        0\n+      ],\n+      \"filename_prefix\": \"mask\"\n+    }\n   }\n }\n"
+    }
+  ],
+  "summary": "Added fixed base noise and varying grain. Saved the red channel as a mask.",
+  "corrections": [
+    {
+      "number": 1,
+      "cause": {
+        "category": "candidate",
+        "message": "Node 3 has only output 0. Node 4 requests output 1.",
+        "subject": null,
+        "details": {
+          "node": "4",
+          "input": "image"
+        }
+      },
+      "diff": [
+        {
+          "path": "workflow.json",
+          "action": "modify",
+          "patch": "--- a/workflow.json\n+++ b/workflow.json\n@@ -34,7 +34,7 @@\n     \"inputs\": {\n       \"image\": [\n         \"3\",\n-        1\n+        0\n       ],\n       \"seed\": 40,\n       \"strength\": 0.3\n"
+        }
+      ],
+      "started_at": "2026-01-01T00:00:23Z",
+      "ended_at": "2026-01-01T00:00:25Z"
+    }
+  ]
+}

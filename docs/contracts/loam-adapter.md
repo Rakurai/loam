@@ -1,0 +1,167 @@
+# Loam adapter contract
+
+**Contract 2 · Agreed**
+
+An adapter tells Loam how to work with one kind of executable artifact. Loam owns the request, construction loop, assignment of write locations, agent resources and records. The adapter owns domain interpretation and the actions that need it. A caller’s identity, tab, objective and search strategy never select adapter behavior.
+
+This contract uses the records and outcomes in [Contract 1](loam-project-and-inspection.md) and the requirements in [Loam L1–L8](../PRD.md), [comfy-opt C1–C6](../../../comfy-opt/docs/PRD.md), [Trellis T3–T5](../../../trellis/docs/PRD.md) and [Optimus](../../../optimus/docs/PRD.md). The [service contract](loam-service.md) covers how clients review and submit work, receive progress and request a stop.
+
+## 1. Calling an adapter
+
+Loam discovers installed Python adapters through the `loam.adapters` entry point group. Each name identifies one domain adapter. Resolve the project’s named adapter explicitly and record the installed revision on each operation. Missing or ambiguous installations block new domain work. Offline inspection remains available.
+
+The following are Python calls. Names express responsibilities. Calls that perform work or report results are awaitable. Values crossing into records use Contract 1. File arguments in calls are resolved locations. Loam translates them to project references for storage.
+
+| Call | Result or effect |
+| --- | --- |
+| `describe()` | Identity, supported operations and declarations for review and validation |
+| `equipment(settings)` | A plain list of resources configured for this project |
+| `prepare(source, basis?)` | Captured executable, proposed controls, companions, warnings and unresolved fields |
+| `editable_copy(artifact, companions, controls)` | An independently editable copy at the assigned destination, with any limitations |
+| `apply_edits(candidate, edits)` | Exact result in the working area or a rejection identifying the offending edit |
+| `validate(candidate, basis, controls)` | Checks performed, checks deferred and actionable diagnostics |
+| `execute(assignment, report)` | One run’s submissions, samples, outputs, diagnostics and limitations |
+| `observe(questions, subjects, report)` | Typed answers or reasons for unavailability as they become known |
+
+Loam supplies each work call with the relevant project settings, read locations, any assigned write locations, applicable limits, remaining deadline and stop signal. Only accepted work can commission agents. Each invocation has its own context. Concurrent projects may use different servers. An adapter must never infer an active project, working directory, canvas or conversation from a previous invocation.
+
+Installed adapters are trusted. Loam assigns locations and does not enforce filesystem permissions. The adapter must treat the named basis, references and inputs as read-only. The adapter may write only the assigned capture, workspace destination, working candidate, scratch or run files for that call. It may use configured external services within the assignment. Loam alone assigns public identities, publishes records, computes file deltas and coordinates conflicting writes. A report conveys facts to Loam. It cannot publish a change, schedule another project operation or select a successor.
+
+### Values exchanged
+
+Each work call receives `Context` in addition to the arguments above. `?` indicates an optional value. `Path` is a resolved local path, `Bindings` maps input names to paths or ordered lists of paths, and `Object` holds domain data. Diagnostic, Question, Subject, Value and the answer method follow Contract 1.
+
+~~~text
+Context = {settings: Object, read_paths: [Path], write_paths: [Path],
+           limits: Object, deadline: Time?, stop: StopSignal, agents: AgentFacility?}
+Basis = {artifact: Path, controls: Object}
+Prepared = {artifact: Path?, inputs: Bindings, controls: Object,
+            companions: [{role: string, path: Path}],
+            unresolved: [{field: string, message: string}], warnings: [string]}
+Validation = {checked: [string], diagnostics: [Diagnostic], deferred: [string]}
+
+Assignment = {artifact: Path, controls: Object, inputs: Bindings, count: integer,
+              first_number: integer, submitted_dir: Path, outputs_dir: Path}
+execute reports
+    submitted(draw: integer, evidence: Object)
+    output(draw: integer, path: Path, media_type: string)
+    finished(draw: integer, outcome: "completed" | "failed",
+             facts: Object, diagnostics: [Diagnostic])
+execute returns {limitation: string?, diagnostic: Diagnostic?}
+
+Evidence = {subject: Subject, facts: Object, files: [Path]}
+observe receives [Question] and [Evidence] and reports
+    answer(subject: Subject, question: string,
+           result: {value: Value} | {unavailable: string}, method: Answer.method)
+
+AgentAssignment = {role: string, instructions: string, files: [Path],
+                   tools: [Tool], result_schema: Object}
+AgentFacility.commission(AgentAssignment) -> result matching result_schema
+~~~
+
+`stop` signals cancellation of this assignment. `Tool` is a selected tool available to the assignment. A missing prepared artifact requires a blocking explanation. Each deferred check names the check and why it could not run. Draw numbers begin at `first_number`. Loam binds draw diagnostics to sample IDs. Reserve the return diagnostic for a run-wide cause. The answer’s question is its local ID.
+
+## 2. Discovery and equipment
+
+`describe` works without contacting a running target. Describe each of the following in terms a caller can present and check.
+
+- Adapter name and revision, artifact form, import sources, directory inclusion rules, editable copy support and exact edit format.
+- Project settings, construction material, declared execution inputs, control types, variation policies, sampling capabilities and known constraints. Include required fields, allowed values, defaults, bounds and incompatible combinations where applicable.
+- Measurements and question templates with names, scopes, types, units, bounds, choices, parameters and required evidence. Identify measurement revisions when available.
+- Any domain limits. Loam supplies the applicable service and agent limits separately.
+
+`equipment` returns entries with a name, short purpose, one payload (tool server configuration, skill directory or guidance text) and an effect of `read`, `edit` or `queue`. These mean read only, edit an assigned working file or enqueue external work. Describe the actual exposed capabilities. A server exposing writes cannot be advertised as read only. Separate restricted configurations may appear as separate entries. Keep credentials out of public descriptions.
+
+Consumers select entries directly. Studio can choose read-only node discovery, the builder can use editing guidance, and Optimus can use advice on sources of variation. No consumer needs another consumer’s installation or a mapping of roles to equipment. Live discovery of installed models and node definitions uses the configured project and explains missing access. Static declarations do not promise a particular resource is installed.
+
+## 3. Review and manual editing
+
+`prepare` reads the specified file, directory, save or preview into an independent capture. For a child, Loam passes the parent’s artifact and effective controls as `basis`. Omit it for a root. Retain the policy of each unchanged source. Ask for confirmation only for new, changed or ambiguous sources. A preview supplies actual seed values even when the policy comes from the parent. An advanced seed alone does not change the source’s identity.
+
+Return the executable file or tree, relevant input associations, proposed controls, companions by role, and field-specific warnings or blockers. Identify what is known and what still needs confirmation. Use no inference or execution. Loam compares the captured executable with the selected basis. No change exists yet.
+
+A caller can resolve choices, supply a summary and review the result. If a choice changes the executable, show the resulting candidate and diff before approval. On approval Loam retains the reviewed material and final choices. Validation checks that same material. Never repeat conversion or reopen a mutable source to reconstruct the approved request. A deliberate refresh prepares a new capture. Import retains an independent root without a run.
+
+`editable_copy` takes the retained artifact, available companions and effective controls of an ended change, including a failed one with a useful edit. Write a new editable representation for the operator. Preserve execution semantics and reuse layout where possible. Report a lossy or impossible conversion. Never overwrite the source or treat a saved workspace as managed evidence. Trellis owns the workspace, its parent, rubric, preview directory and publication decision.
+
+### ComfyUI
+
+Use formatted API JSON as the executable. Accept API JSON, ordinary saves and previews with sufficient graph evidence. Resolve bypasses, reroutes, primitives and linked values or identify the affected nodes and unresolved inputs. Preserve useful layout separately. For a preview, use its recorded graph and actual seeds, explain any unknown variation policy and return the selected image as a `reference_image` companion. Missing graph evidence blocks preview publication. Later canvas changes have no bearing on the capture. For reopening, combine executable values and links with compatible layout. Stale layout cannot override executable values.
+
+## 4. Constructing one change
+
+Loam establishes a private working copy of the parent or a fresh destination. References provide context only. Loam preserves the request separately from the working files.
+
+| Source | Who writes the candidate |
+| --- | --- |
+| Import or complete candidate | Loam installs the reviewed capture unchanged. |
+| Exact edits | The adapter applies the declared edit format in order against the working copy. Reject unsupported or inapplicable edits without exposing a partial application as the requested result. |
+| Instruction | Loam commissions a builder with the instruction, context, basis, references, inputs, requested controls and selected adapter equipment. The builder edits the working files and returns a summary. |
+
+1. The builder can invoke `validate` on its current files during editing. Loam also requires validation of the final candidate and effective controls before execution. Check the actual editable surface. Return independent objections together, with location, cause and any check requiring a live resource or execution.
+2. With no execution requested, successful validation completes construction. Otherwise Loam calls `execute` for the requested count. A usable first sample fixes the artifact and counts toward that total.
+3. Only an instruction permits correction. If validation or execution establishes a candidate defect before any completed sample, Loam may resume the same builder assignment within its limits. Return the objections, preserve context and validate each revision. An unavailable dependency, stop, exhausted allowance, unknown failure or poor score cannot authorize edits.
+4. While correction remains possible, keep execution evidence attributable to the candidate. If the builder changes it, Loam records the superseded attempt in ordered correction history with its cause, timing, usage and correction delta. Its files never enter the gallery. If retained, its execution becomes the construction run, even on failure. Never render the first sample again to establish a public run.
+
+Loam keeps the final diff against the actual parent and any useful failed edit. Apply the [construction outcome table](loam-project-and-inspection.md#which-outcome-belongs-where) to the retained candidate.
+
+Validation fails only on an established artifact defect. Perform all available checks. Defer blocked checks and list them in the change diagnostic details. Classify the underlying cause even if an upstream validator returns `valid: false`. A required missing model, node or image is a `dependency`. An unreachable ComfyUI instance is `infrastructure`. Neither alone establishes a defect. A builder’s free choice of an unavailable model remains a correctable defect.
+
+With an artifact and no known defect, complete construction and preserve the diagnostic. If the same blocker prevents requested execution, record a failed run and let the change point to its diagnostic, including deferred checks. The operator can Execute that change after restoring the resource. If the builder could not produce an artifact at all, construction fails without a run.
+
+### ComfyUI editing and controls
+
+comfy-opt accepts RFC 6902 JSON Patch against API JSON through an existing library. For example, [D](examples/comfy/changes/D/change.json) requests `[{"op":"replace","path":"/1/inputs/width","value":12}]`. No bespoke editor, domain edit language or YAML representation is required. A delegated builder may use ordinary focused file edits, patches, templates and node inspection. Prefer Artokun for available definitions, conversion, validation and guidance. Avoid requiring the agent to send or receive the full graph for a local edit.
+
+The control document describes randomness sources and their roles, targets, allowed policies and settings, frozen values and declared data inputs. Common constraints may come from the adapter declaration. Keep actual choices with the candidate. An import or publication requires review of unresolved sources. For an exact edit the supplied controls must fit the result. A delegated builder updates controls as nodes change, honoring explicit choices. Report a conflict if a shared source cannot vary independently of a locked value. A widget name alone cannot establish a source’s meaning.
+
+Resolve supplied image associations independently of basenames. Restore missing uploads from stable supplied inputs where possible. Otherwise identify the missing path. Changes to configuration or variation policy require a new change. Arbitrary loader rebinding and a catalogue of editable optimizer parameters are outside this contract.
+
+## 5. Agent access
+
+Loam uses the same commissioning facility for its builder and for assignments requested by an adapter. Supply a role label, instructions, relevant inputs, permitted tools and expected result. The role is an accounting label chosen by the requester. Loam has no fixed role registry. Loam selects configured models, handles credentials, bounds concurrent access and time, propagates stop and records usage once against the owning operation. Unknown counts stay unknown. A waiting renderer needs no active model slot.
+
+Favor tools that inspect only relevant material and write results mechanically. The builder edits the copy and submits a concise completion result. The standard judge returns answers keyed to the requested pairs. Neither assignment needs to generate a project record. Preparation, editable copy, exact application, validation and ComfyUI rendering require no agent. Studio’s own conversation remains independent.
+
+## 6. Execute and report
+
+Loam supplies a fixed candidate, effective controls, bound data inputs, requested count, starting draw number and isolated submission and output locations. Use the same call for construction and later Execute. The adapter owns domain scheduling within that run. Loam owns the count already recorded for the change.
+
+Until one sample completes, submit only one draw at a time. A candidate defect before that point ends the call immediately after reporting the failure, leaving the remaining draws unqueued. Loam decides whether correction is allowed. After the first completion, attempt every remaining draw despite individual failures, subject to stop, limits, a sampling limitation or a blocker that prevents further execution.
+
+- Identify each attempted draw consistently within the assignment. Report what was sent even on failure. A shared graph with per-draw overrides is sufficient. Preserve material transformations and known substitutions. Loam maps local draw and file handles to stable IDs.
+- Report files as available with their owning draw, assigned path and media type. Report each sample’s completion or failure immediately with facts and any diagnostics. Preserve partial results. Loam must be able to finalize construction while the call continues.
+- Finish with the known limitations and any remaining cause. A cached repeat without a new realization contributes no sample. Explain a shortfall. Loam derives counts and terminal outcomes. Stop submitting promptly on cancellation and target only this assignment. A file arriving after closure remains unrecorded.
+
+comfy-opt uses the project’s native ComfyUI API to submit the reviewed graph with permitted overrides, track its prompt ID, collect structured results and files, and cancel that job. Never interrupt unrelated work or clear a shared queue. If targeted cancellation is unavailable, stop local collection and report that the external job may finish.
+
+For ComfyUI one queued prompt represents one draw. A batch of four files or an image and mask from that prompt still yield one sample. Completion requires at least one usable assigned output. Report rejected branches alongside surviving files. Honor fixed, randomized and incrementing sources. Increment from the declared start using the change’s draw sequence across runs. When only one realization is possible, explain the limitation without silently unlocking a seed. Record submitted values and routing. No audit of ComfyUI internals is required.
+
+## 7. Observe and report
+
+Loam resolves the effective rubric and subjects under [Contract 1](loam-project-and-inspection.md#5-observations-and-summaries). Call `observe` with the requested questions and selected subjects, including their facts, relevant files and resolved question material. A request can span runs and changes. Loam may call `observe` several times for one observation as samples finish. Pass each applicable pair once and wait for the run to end before asking run questions. Start the record at the first applicable retained subject even if judging starts later. Skip empty work. No execution or builder is needed to observe existing subjects.
+
+The adapter performs measurements directly. For judgments it selects relevant files, questions and domain instructions and can call Loam’s standard judge. Group applicable questions for an image together. Supply references and rating anchors. Loam handles model access, typed result collection, bounds, choices and unavailable reasons. Report answers as they arrive, keyed by subject and local question, with method settings and actual model or measurement revision. Loam assigns answer IDs and times and checks each result against the definition.
+
+Preserve zero, false and empty text. Report a specific unavailable reason for an attempted pair lacking a usable answer. Unattempted pairs remain unanswered on interruption. A corrupt file cannot discard sibling answers. Observation never changes execution status. Loam’s reader performs summaries over explicit answer IDs. Consumers make comparisons and decisions.
+
+## 8. Failures
+
+Refuse malformed requests at the affected field before acceptance. Once accepted, use Contract 1 diagnostics. Include a useful message, affected subject when known and domain details such as node, input or path. A rejection while applying a well-formed patch to an incompatible basis is a recorded candidate failure. The rejected change has `artifact: null` and `controls: null`. Neither the parent copy nor a partially applied patch becomes its artifact.
+
+| Category | Example and response |
+| --- | --- |
+| `candidate` | Invalid link or unavailable model freely selected by the builder. Eligible for bounded delegated correction before success. |
+| `dependency` | Missing inherited, operator-required or exactly specified model, node or image. Preserve the choice and identify what to restore. |
+| `infrastructure` | Target unreachable or out of memory. Report the failure without changing the artifact. |
+| `limit` | Deadline or allowance reached. End work and retain available results. |
+| `stop` | Explicit stop. End the targeted work and retain available results. |
+| `other` | Cause uncertain. Preserve evidence and avoid assigning blame to the artifact. |
+
+Record a sampling limitation in `Run.limitation` and an unavailable answer on its pair. Never duplicate the same failure across the sample, run and change.
+
+## 9. Review walks
+
+- [ComfyUI](examples/README.md) exercises preparation, exact edits, a failed run and a later Execute. F adds delegated correction. Check that the first draw fixes F, the second preserves a file despite a branch failure, and the third still records submitted seeds. Six judged answers cover three files.
+- [Program](examples/program/) declares a source tree and entry point. Preparation copies the declared files and editable copy returns a working tree. An exact edit could use a file patch. A builder can edit source and correct a syntax error after validation. One process invocation can complete with an exit status and no files. Observe measures elapsed time from sample facts and gives a reason where timing is missing. Only the retained candidate, executions and measurements are illustrated on disk.
+- For a manual round trip, open F with its layout, render a preview, then change the canvas. Prepare the earlier preview and approve the captured candidate. A fresh execution uses the reviewed controls. Its reference image survives workspace removal and contributes no score.

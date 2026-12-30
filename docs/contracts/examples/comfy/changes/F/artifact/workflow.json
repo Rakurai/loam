@@ -1,0 +1,72 @@
+{
+  "1": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": 16,
+      "height": 16,
+      "batch_size": 1,
+      "color": 0
+    }
+  },
+  "2": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "4",
+        0
+      ],
+      "filename_prefix": "card"
+    }
+  },
+  "3": {
+    "class_type": "ImageAddNoise",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "seed": 7,
+      "strength": 0.1
+    }
+  },
+  "4": {
+    "class_type": "ImageAddNoise",
+    "inputs": {
+      "image": [
+        "3",
+        0
+      ],
+      "seed": 40,
+      "strength": 0.3
+    }
+  },
+  "5": {
+    "class_type": "ImageToMask",
+    "inputs": {
+      "image": [
+        "4",
+        0
+      ],
+      "channel": "red"
+    }
+  },
+  "6": {
+    "class_type": "MaskToImage",
+    "inputs": {
+      "mask": [
+        "5",
+        0
+      ]
+    }
+  },
+  "7": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "6",
+        0
+      ],
+      "filename_prefix": "mask"
+    }
+  }
+}

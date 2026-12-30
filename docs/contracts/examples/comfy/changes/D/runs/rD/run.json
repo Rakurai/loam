@@ -1,0 +1,40 @@
+{
+  "id": "rD",
+  "adapter": {
+    "name": "comfy-opt",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:03Z",
+  "started_at": "2026-01-01T00:00:03Z",
+  "ended_at": "2026-01-01T00:00:05Z",
+  "outcome": "failed",
+  "phase": "executing",
+  "diagnostics": [
+    {
+      "category": "candidate",
+      "message": "Simulated node failure at width 12.",
+      "subject": "sD",
+      "details": {}
+    }
+  ],
+  "usage": [],
+  "change": "D",
+  "origin": "construction",
+  "requested": 1,
+  "inputs": {},
+  "settings": {},
+  "samples": [
+    {
+      "id": "sD",
+      "number": 1,
+      "outcome": "failed",
+      "submitted": {
+        "graph": "changes/D/artifact/workflow.json",
+        "overrides": {}
+      },
+      "facts": {}
+    }
+  ],
+  "outputs": [],
+  "limitation": null
+}

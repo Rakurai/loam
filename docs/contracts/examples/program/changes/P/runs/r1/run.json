@@ -1,0 +1,53 @@
+{
+  "id": "r1",
+  "adapter": {
+    "name": "example-program",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:03Z",
+  "started_at": "2026-01-01T00:00:03Z",
+  "ended_at": "2026-01-01T00:00:06Z",
+  "outcome": "completed",
+  "phase": "finished",
+  "diagnostics": [],
+  "usage": [],
+  "change": "P",
+  "origin": "execute",
+  "requested": 2,
+  "inputs": {},
+  "settings": {
+    "limits": {
+      "seconds": 60
+    }
+  },
+  "samples": [
+    {
+      "id": "s1",
+      "number": 1,
+      "outcome": "completed",
+      "submitted": {
+        "artifact": "changes/P/artifact",
+        "entry": "main.py"
+      },
+      "facts": {
+        "exit_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "id": "s2",
+      "number": 2,
+      "outcome": "completed",
+      "submitted": {
+        "artifact": "changes/P/artifact",
+        "entry": "main.py"
+      },
+      "facts": {
+        "exit_status": 0,
+        "elapsed_ms": 4
+      }
+    }
+  ],
+  "outputs": [],
+  "limitation": null
+}

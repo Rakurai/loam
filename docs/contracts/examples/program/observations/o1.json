@@ -1,0 +1,116 @@
+{
+  "id": "o1",
+  "adapter": {
+    "name": "example-program",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:10Z",
+  "started_at": "2026-01-01T00:00:10Z",
+  "ended_at": "2026-01-01T00:00:12Z",
+  "outcome": "completed",
+  "phase": "finished",
+  "diagnostics": [],
+  "usage": [],
+  "source_run": null,
+  "rubric": {
+    "questions": [
+      {
+        "id": "time",
+        "text": "Elapsed time",
+        "scope": "sample",
+        "type": "integer",
+        "method": "measure",
+        "measurement": "elapsed_ms",
+        "unit": "ms",
+        "parameters": {},
+        "min": 0,
+        "max": null,
+        "choices": []
+      }
+    ],
+    "summaries": [
+      {
+        "id": "median",
+        "question": "time",
+        "operation": "median",
+        "predicate": null
+      },
+      {
+        "id": "count",
+        "question": "time",
+        "operation": "count",
+        "predicate": null
+      },
+      {
+        "id": "range",
+        "question": "time",
+        "operation": "range",
+        "predicate": null
+      }
+    ]
+  },
+  "subjects": [
+    {
+      "kind": "sample",
+      "id": "s1"
+    },
+    {
+      "kind": "sample",
+      "id": "s2"
+    },
+    {
+      "kind": "sample",
+      "id": "s3"
+    }
+  ],
+  "answers": [
+    {
+      "id": "a1",
+      "subject": {
+        "kind": "sample",
+        "id": "s1"
+      },
+      "question": "time",
+      "at": "2026-01-01T00:00:11Z",
+      "method": {
+        "model": null,
+        "revision": "example-1",
+        "settings": {}
+      },
+      "value": 0,
+      "unavailable": null
+    },
+    {
+      "id": "a2",
+      "subject": {
+        "kind": "sample",
+        "id": "s2"
+      },
+      "question": "time",
+      "at": "2026-01-01T00:00:11Z",
+      "method": {
+        "model": null,
+        "revision": "example-1",
+        "settings": {}
+      },
+      "value": 4,
+      "unavailable": null
+    },
+    {
+      "id": "a3",
+      "subject": {
+        "kind": "sample",
+        "id": "s3"
+      },
+      "question": "time",
+      "at": "2026-01-01T00:00:11Z",
+      "method": {
+        "model": null,
+        "revision": "example-1",
+        "settings": {}
+      },
+      "value": null,
+      "unavailable": "Timing unavailable for this sample"
+    }
+  ]
+}

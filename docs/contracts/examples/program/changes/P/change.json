@@ -1,0 +1,81 @@
+{
+  "id": "P",
+  "adapter": {
+    "name": "example-program",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:00Z",
+  "started_at": "2026-01-01T00:00:00Z",
+  "ended_at": "2026-01-01T00:00:02Z",
+  "outcome": "completed",
+  "phase": "finished",
+  "diagnostics": [],
+  "usage": [],
+  "parent": null,
+  "references": [],
+  "submission": {
+    "kind": "candidate",
+    "source": {
+      "path": "changes/P/artifact"
+    },
+    "context": "",
+    "inputs": {},
+    "controls": {
+      "entry": "main.py"
+    },
+    "summary": "Check integer addition.",
+    "execution": null,
+    "limits": {
+      "seconds": 60
+    }
+  },
+  "rubric": {
+    "questions": [
+      {
+        "id": "time",
+        "text": "Elapsed time",
+        "scope": "sample",
+        "type": "integer",
+        "method": "measure",
+        "measurement": "elapsed_ms",
+        "unit": "ms",
+        "parameters": {},
+        "min": 0,
+        "max": null,
+        "choices": []
+      }
+    ],
+    "summaries": [
+      {
+        "id": "median",
+        "question": "time",
+        "operation": "median",
+        "predicate": null
+      },
+      {
+        "id": "count",
+        "question": "time",
+        "operation": "count",
+        "predicate": null
+      },
+      {
+        "id": "range",
+        "question": "time",
+        "operation": "range",
+        "predicate": null
+      }
+    ]
+  },
+  "artifact": "changes/P/artifact",
+  "controls": "changes/P/controls.json",
+  "companions": [],
+  "diff": [
+    {
+      "path": "main.py",
+      "action": "add",
+      "patch": "--- /dev/null\n+++ b/main.py\n@@ -0,0 +1 @@\n+assert 2 + 2 == 4\n"
+    }
+  ],
+  "summary": "Check integer addition.",
+  "corrections": []
+}

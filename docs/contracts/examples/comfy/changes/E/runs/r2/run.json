@@ -1,0 +1,44 @@
+{
+  "id": "r2",
+  "adapter": {
+    "name": "comfy-opt",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:11Z",
+  "started_at": "2026-01-01T00:00:11Z",
+  "ended_at": "2026-01-01T00:00:13Z",
+  "outcome": "completed",
+  "phase": "finished",
+  "diagnostics": [],
+  "usage": [],
+  "change": "E",
+  "origin": "execute",
+  "requested": 1,
+  "inputs": {},
+  "settings": {
+    "limits": {
+      "seconds": 60
+    }
+  },
+  "samples": [
+    {
+      "id": "s2",
+      "number": 1,
+      "outcome": "completed",
+      "submitted": {
+        "graph": "changes/E/artifact/workflow.json",
+        "overrides": {}
+      },
+      "facts": {}
+    }
+  ],
+  "outputs": [
+    {
+      "id": "f2",
+      "sample": "s2",
+      "path": "changes/E/runs/r2/outputs/card_00001_.png",
+      "media_type": "image/png"
+    }
+  ],
+  "limitation": null
+}

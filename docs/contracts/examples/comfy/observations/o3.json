@@ -1,0 +1,54 @@
+{
+  "id": "o3",
+  "adapter": {
+    "name": "comfy-opt",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:16Z",
+  "started_at": "2026-01-01T00:00:16Z",
+  "ended_at": "2026-01-01T00:00:18Z",
+  "outcome": "stopped",
+  "phase": "measuring",
+  "diagnostics": [
+    {
+      "category": "stop",
+      "message": "Stopped by operator",
+      "subject": null,
+      "details": {}
+    }
+  ],
+  "usage": [],
+  "source_run": null,
+  "rubric": {
+    "questions": [
+      {
+        "id": "width",
+        "text": "Image width",
+        "scope": "output",
+        "type": "integer",
+        "method": "measure",
+        "measurement": "width",
+        "unit": "px",
+        "parameters": {},
+        "min": 0,
+        "max": null,
+        "choices": []
+      }
+    ],
+    "summaries": [
+      {
+        "id": "median",
+        "question": "width",
+        "operation": "median",
+        "predicate": null
+      }
+    ]
+  },
+  "subjects": [
+    {
+      "kind": "output",
+      "id": "f2"
+    }
+  ],
+  "answers": []
+}

@@ -1,0 +1,102 @@
+{
+  "id": "rF",
+  "adapter": {
+    "name": "comfy-opt",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:26Z",
+  "started_at": "2026-01-01T00:00:26Z",
+  "ended_at": "2026-01-01T00:00:35Z",
+  "outcome": "completed",
+  "phase": "finished",
+  "diagnostics": [
+    {
+      "category": "infrastructure",
+      "message": "Mask write failed. Image retained.",
+      "subject": "sF2",
+      "details": {
+        "node": "7"
+      }
+    },
+    {
+      "category": "infrastructure",
+      "message": "Output storage full.",
+      "subject": "sF3",
+      "details": {}
+    }
+  ],
+  "usage": [],
+  "change": "F",
+  "origin": "construction",
+  "requested": 3,
+  "inputs": {},
+  "settings": {},
+  "samples": [
+    {
+      "id": "sF1",
+      "number": 1,
+      "outcome": "completed",
+      "submitted": {
+        "graph": "changes/F/artifact/workflow.json",
+        "overrides": {
+          "/3/inputs/seed": 7,
+          "/4/inputs/seed": 40,
+          "/2/inputs/filename_prefix": "image1",
+          "/7/inputs/filename_prefix": "mask1"
+        }
+      },
+      "facts": {}
+    },
+    {
+      "id": "sF2",
+      "number": 2,
+      "outcome": "completed",
+      "submitted": {
+        "graph": "changes/F/artifact/workflow.json",
+        "overrides": {
+          "/3/inputs/seed": 7,
+          "/4/inputs/seed": 41,
+          "/2/inputs/filename_prefix": "image2",
+          "/7/inputs/filename_prefix": "mask2"
+        }
+      },
+      "facts": {}
+    },
+    {
+      "id": "sF3",
+      "number": 3,
+      "outcome": "failed",
+      "submitted": {
+        "graph": "changes/F/artifact/workflow.json",
+        "overrides": {
+          "/3/inputs/seed": 7,
+          "/4/inputs/seed": 42,
+          "/2/inputs/filename_prefix": "image3",
+          "/7/inputs/filename_prefix": "mask3"
+        }
+      },
+      "facts": {}
+    }
+  ],
+  "outputs": [
+    {
+      "id": "image1",
+      "sample": "sF1",
+      "path": "changes/F/runs/rF/outputs/image1_00001_.png",
+      "media_type": "image/png"
+    },
+    {
+      "id": "mask1",
+      "sample": "sF1",
+      "path": "changes/F/runs/rF/outputs/mask1_00001_.png",
+      "media_type": "image/png"
+    },
+    {
+      "id": "image2",
+      "sample": "sF2",
+      "path": "changes/F/runs/rF/outputs/image2_00001_.png",
+      "media_type": "image/png"
+    }
+  ],
+  "limitation": null
+}

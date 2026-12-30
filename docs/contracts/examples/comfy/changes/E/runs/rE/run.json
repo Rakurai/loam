@@ -1,0 +1,29 @@
+{
+  "id": "rE",
+  "adapter": {
+    "name": "comfy-opt",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:07Z",
+  "started_at": "2026-01-01T00:00:07Z",
+  "ended_at": "2026-01-01T00:00:09Z",
+  "outcome": "failed",
+  "phase": "executing",
+  "diagnostics": [
+    {
+      "category": "infrastructure",
+      "message": "ComfyUI unavailable before submission.",
+      "subject": null,
+      "details": {}
+    }
+  ],
+  "usage": [],
+  "change": "E",
+  "origin": "construction",
+  "requested": 1,
+  "inputs": {},
+  "settings": {},
+  "samples": [],
+  "outputs": [],
+  "limitation": null
+}

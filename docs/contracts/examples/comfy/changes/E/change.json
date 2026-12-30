@@ -1,0 +1,80 @@
+{
+  "id": "E",
+  "adapter": {
+    "name": "comfy-opt",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:06Z",
+  "started_at": "2026-01-01T00:00:06Z",
+  "ended_at": "2026-01-01T00:00:09Z",
+  "outcome": "completed",
+  "phase": "finished",
+  "diagnostics": [],
+  "usage": [],
+  "parent": "C",
+  "references": [],
+  "submission": {
+    "kind": "edits",
+    "source": {
+      "edits": [
+        {
+          "op": "replace",
+          "path": "/1/inputs/width",
+          "value": 16
+        }
+      ]
+    },
+    "context": "",
+    "inputs": {},
+    "controls": {
+      "randomness": [],
+      "frozen": []
+    },
+    "summary": "Set width to 16.",
+    "execution": {
+      "count": 1,
+      "inputs": {},
+      "scoring": "original"
+    },
+    "limits": {
+      "seconds": 60
+    }
+  },
+  "rubric": {
+    "questions": [
+      {
+        "id": "width",
+        "text": "Image width",
+        "scope": "output",
+        "type": "integer",
+        "method": "measure",
+        "measurement": "width",
+        "unit": "px",
+        "parameters": {},
+        "min": 0,
+        "max": null,
+        "choices": []
+      }
+    ],
+    "summaries": [
+      {
+        "id": "median",
+        "question": "width",
+        "operation": "median",
+        "predicate": null
+      }
+    ]
+  },
+  "artifact": "changes/E/artifact/workflow.json",
+  "controls": "changes/E/controls.json",
+  "companions": [],
+  "diff": [
+    {
+      "path": "workflow.json",
+      "action": "modify",
+      "patch": "--- a/workflow.json\n+++ b/workflow.json\n@@ -2,7 +2,7 @@\n   \"1\": {\n     \"class_type\": \"EmptyImage\",\n     \"inputs\": {\n-      \"width\": 8,\n+      \"width\": 16,\n       \"height\": 16,\n       \"batch_size\": 1,\n       \"color\": 0\n"
+    }
+  ],
+  "summary": "Set width to 16.",
+  "corrections": []
+}

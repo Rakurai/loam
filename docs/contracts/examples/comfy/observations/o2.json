@@ -1,0 +1,64 @@
+{
+  "id": "o2",
+  "adapter": {
+    "name": "comfy-opt",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:13Z",
+  "started_at": "2026-01-01T00:00:13Z",
+  "ended_at": "2026-01-01T00:00:15Z",
+  "outcome": "completed",
+  "phase": "finished",
+  "diagnostics": [],
+  "usage": [],
+  "source_run": "r2",
+  "rubric": {
+    "questions": [
+      {
+        "id": "width",
+        "text": "Image width",
+        "scope": "output",
+        "type": "integer",
+        "method": "measure",
+        "measurement": "width",
+        "unit": "px",
+        "parameters": {},
+        "min": 0,
+        "max": null,
+        "choices": []
+      }
+    ],
+    "summaries": [
+      {
+        "id": "median",
+        "question": "width",
+        "operation": "median",
+        "predicate": null
+      }
+    ]
+  },
+  "subjects": [
+    {
+      "kind": "output",
+      "id": "f2"
+    }
+  ],
+  "answers": [
+    {
+      "id": "a2",
+      "subject": {
+        "kind": "output",
+        "id": "f2"
+      },
+      "question": "width",
+      "at": "2026-01-01T00:00:14Z",
+      "method": {
+        "model": null,
+        "revision": "example-1",
+        "settings": {}
+      },
+      "value": 16,
+      "unavailable": null
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "randomness": [
+    {
+      "path": "/3/inputs/seed",
+      "policy": "fixed",
+      "start": 7
+    },
+    {
+      "path": "/4/inputs/seed",
+      "policy": "increment",
+      "start": 40
+    }
+  ],
+  "frozen": []
+}

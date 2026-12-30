@@ -1,0 +1,10 @@
+{
+  "name": "Comfy",
+  "adapter": "comfy-opt",
+  "settings": {
+    "comfyui_url": "http://127.0.0.1:8188"
+  },
+  "defaults": {
+    "count": 1
+  }
+}

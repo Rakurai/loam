@@ -1,0 +1,182 @@
+{
+  "id": "oF",
+  "adapter": {
+    "name": "comfy-opt",
+    "revision": "example-1"
+  },
+  "accepted_at": "2026-01-01T00:00:29Z",
+  "started_at": "2026-01-01T00:00:29Z",
+  "ended_at": "2026-01-01T00:00:40Z",
+  "outcome": "completed",
+  "phase": "finished",
+  "diagnostics": [],
+  "usage": [
+    {
+      "role": "observer",
+      "model": "example-vision",
+      "elapsed_ms": 2200,
+      "input_tokens": 540,
+      "output_tokens": 42,
+      "cost_usd": null
+    }
+  ],
+  "source_run": "rF",
+  "rubric": {
+    "questions": [
+      {
+        "id": "color",
+        "text": "Is there visible colored grain compared with the blank reference?",
+        "scope": "output",
+        "type": "boolean",
+        "method": "judge",
+        "measurement": null,
+        "unit": null,
+        "parameters": {
+          "reference": {
+            "location": "project",
+            "path": "changes/E/runs/r2/outputs/card_00001_.png"
+          }
+        },
+        "min": null,
+        "max": null,
+        "choices": []
+      },
+      {
+        "id": "texture",
+        "text": "Describe the texture.",
+        "scope": "output",
+        "type": "text",
+        "method": "judge",
+        "measurement": null,
+        "unit": null,
+        "parameters": {},
+        "min": null,
+        "max": null,
+        "choices": []
+      }
+    ],
+    "summaries": [
+      {
+        "id": "colored",
+        "question": "color",
+        "operation": "fraction",
+        "predicate": {
+          "op": "eq",
+          "value": true
+        }
+      }
+    ]
+  },
+  "subjects": [
+    {
+      "kind": "output",
+      "id": "image1"
+    },
+    {
+      "kind": "output",
+      "id": "mask1"
+    },
+    {
+      "kind": "output",
+      "id": "image2"
+    }
+  ],
+  "answers": [
+    {
+      "id": "aF1",
+      "subject": {
+        "kind": "output",
+        "id": "image1"
+      },
+      "question": "color",
+      "at": "2026-01-01T00:00:37Z",
+      "method": {
+        "model": "example-vision",
+        "revision": "example-1",
+        "settings": {}
+      },
+      "value": true,
+      "unavailable": null
+    },
+    {
+      "id": "aF2",
+      "subject": {
+        "kind": "output",
+        "id": "image1"
+      },
+      "question": "texture",
+      "at": "2026-01-01T00:00:37Z",
+      "method": {
+        "model": "example-vision",
+        "revision": "example-1",
+        "settings": {}
+      },
+      "value": "Fine multicolored grain.",
+      "unavailable": null
+    },
+    {
+      "id": "aF3",
+      "subject": {
+        "kind": "output",
+        "id": "mask1"
+      },
+      "question": "color",
+      "at": "2026-01-01T00:00:38Z",
+      "method": {
+        "model": "example-vision",
+        "revision": "example-1",
+        "settings": {}
+      },
+      "value": false,
+      "unavailable": null
+    },
+    {
+      "id": "aF4",
+      "subject": {
+        "kind": "output",
+        "id": "mask1"
+      },
+      "question": "texture",
+      "at": "2026-01-01T00:00:38Z",
+      "method": {
+        "model": "example-vision",
+        "revision": "example-1",
+        "settings": {}
+      },
+      "value": "Gray speckles.",
+      "unavailable": null
+    },
+    {
+      "id": "aF5",
+      "subject": {
+        "kind": "output",
+        "id": "image2"
+      },
+      "question": "color",
+      "at": "2026-01-01T00:00:39Z",
+      "method": {
+        "model": "example-vision",
+        "revision": "example-1",
+        "settings": {}
+      },
+      "value": true,
+      "unavailable": null
+    },
+    {
+      "id": "aF6",
+      "subject": {
+        "kind": "output",
+        "id": "image2"
+      },
+      "question": "texture",
+      "at": "2026-01-01T00:00:39Z",
+      "method": {
+        "model": "example-vision",
+        "revision": "example-1",
+        "settings": {}
+      },
+      "value": "Fine multicolored grain.",
+      "unavailable": null
+    }
+  ]
+}
