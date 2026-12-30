@@ -24,6 +24,7 @@ from loam.models import (
     Observation,
     Output,
     PersistedProject,
+    Predicate,
     Problem,
     Project,
     Question,
@@ -389,8 +390,15 @@ class Reader:
 
     @staticmethod
     def match(a: Question, b: Question) -> bool:
-        """Definition equality: every Question field except the local ID."""
-        return _canon(a.model_dump(exclude={"id"})) == _canon(b.model_dump(exclude={"id"}))
+        exclude = {"id", "text"} if a.method == "measure" else {"id"}
+        return _canon(a.model_dump(exclude=exclude)) == _canon(b.model_dump(exclude=exclude))
+
+    @staticmethod
+    def match_summary(a: Summary, b: Summary) -> bool:
+        """Compare reductions after matching the underlying questions."""
+        return a.operation == b.operation and _canon(a.model_dump()["predicate"]) == _canon(
+            b.model_dump()["predicate"]
+        )
 
     def _scoped(
         self,
@@ -471,6 +479,8 @@ class Reader:
         qdef = next((q for q in rubric.questions if q.id == sdef.question), None)
         if qdef is None:
             raise ReaderError("broken_link", "summary question not in rubric", id=sdef.question)
+        if sdef.operation == "fraction" and sdef.predicate is None and qdef.type == "boolean":
+            sdef = sdef.model_copy(update={"predicate": Predicate(op="eq", value=True)})
         self._check_summary(sdef, qdef)
 
         intended = list(dict.fromkeys(subjects))

@@ -75,6 +75,8 @@ ExecuteRequest = {change: ID, execution: ExecutionSpec, limits: Object}
 ObserveRequest = {subjects: [Subject], rubric: Rubric, limits: Object}
 ~~~
 
+Apply [catalog](loam-adapter.md#authoring-catalog) checks to fresh, inherited, Retry and scoring rubrics after generic validation. Resolve defaults. Reject invalid known parameters or unregistered outputs of a known method at the affected field. A structurally valid unknown measurement name remains in the rubric and produces unavailable answers. Never substitute a different measurement.
+
 Check request shape, project and adapter, referenced identities, basis eligibility, declared inputs, control constraints, rubric consistency, counts and limits before acceptance. Check handles against the reviewed basis. A malformed patch is refused. Failure to apply a well-formed patch to the working copy is a recorded failure. An unavailable execution dependency alone does not invalidate a request.
 
 - **Change** starts from scratch or one ended parent retaining an artifact. References supply context. Import has no parent, references or execution. A complete candidate can be published with fresh execution. Preserve submitted controls independently of later builder choices. Convert the accepted source to Contract 1’s `submission.kind` and `submission.source`, replacing a handle with the retained source path.

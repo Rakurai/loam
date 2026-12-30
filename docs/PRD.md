@@ -22,6 +22,8 @@ A delegated builder can make bounded corrections in the same assignment. Keep ob
 
 **L5 · Observe.** Ask for typed measurements or judgments independently about specified runs, samples or outputs, including subjects spanning changes. A later question produces no retroactive answer unless explicitly requested. Keep the full effective rubric, intended subjects, time, method, relevant model or measurement revision and results for each observation request. Zero, false and empty text are values. Distinguish unavailable evidence from an unanswered question. A failure affects only the work it prevents.
 
+Expose the adapter’s parameterized methods through discovery. Resolve defaults into flat questions. Validate registered methods before accepting new or inherited work. Preserve unknown methods as unavailable evidence. Use the same definition matching for inspection and display.
+
 A run can be scored as part of the same submission. Scoring creates an ordinary observation with its own outcome. Successful execution stands even if observation stops. An empty rubric requires no scoring. The default is the original rubric. Callers may supply a different rubric or skip scoring for both standalone execution and execution within a change. The run describes what happened. The observation records what was asked.
 
 **L6 · Preserve and summarize evidence.** Later judgments add evidence without replacing prior answers. Let readers identify the exact answers used in a summary. Reduce explicitly selected answers using declared counts, fractions, medians and ranges. Show total, available and missing coverage. Repeated judgments of one subject never increase the sample count. Aggregation needs no service job, agent or stored mutable score.

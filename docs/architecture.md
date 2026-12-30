@@ -29,3 +29,13 @@ Each subscriber can queue 256 messages. Overflow closes its stream. SSE
 transport sends time out after three seconds, including keepalives sent every
 ten seconds. Shutdown has a four-second grace limit. Polling and Stop use
 the original record and signal maps independently of the stream.
+
+## Rubric authoring
+
+[Adapter discovery](contracts/loam-adapter.md#authoring-catalog) supplies the method list.
+Both agents use `loam.catalog.authoring_schema` and `authoring_description`.
+`author_question` expands a selected output and `identify` recovers its method,
+effective parameters and output. Callers resolve local material labels before submission.
+Validation checks the catalog for every submission path. Scoring records unavailable
+answers for unknown methods before dispatching the remaining questions.
+Use `Reader.match` for questions and additionally `Reader.match_summary` for reductions.

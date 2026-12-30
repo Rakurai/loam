@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapter import Adapter, Context, Evidence
+from .catalog import identify
 from .models import Answer, Method, Observation, Question, Rubric, Run, Subject
 from .reader import Reader
 from .storage import now, uid
@@ -96,6 +97,20 @@ async def score(
             )
             pending.remove((subject, question))
             save()
+
+    methods = adapter.describe().get("methods")
+    if methods is not None:
+        report = Report()
+        for q in qs.values():
+            if identify(methods, q) is None:
+                for subject in record.subjects:
+                    if (subject, q.id) in pending and not ctx.stop.is_set():
+                        await report.answer(
+                            subject,
+                            q.id,
+                            {"unavailable": f"Method unavailable: {q.measurement or q.type}"},
+                            Method(),
+                        )
 
     groups: dict[tuple[str, ...], list[Evidence]] = {}
     for s in record.subjects:

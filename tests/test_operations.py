@@ -36,11 +36,11 @@ class Adapter:
             }
         ]
 
-    async def apply_edits(self, ctx, candidate, edits, controls, changes, basis=None):
+    async def apply_edits(self, ctx, candidate, edits, controls, changes=None, basis=None):
         data = json.loads(candidate.read_text())
         data["size"] = edits[0]["value"]
         candidate.write_text(json.dumps(data))
-        return controls | changes, []
+        return controls | (changes or {}), []
 
     async def validate(self, ctx, candidate, basis, controls):
         return Validation()
@@ -544,3 +544,52 @@ async def test_live_roots_follow_correction_and_scoring_without_changing_stop(pr
         assert not feed.snapshot().items
         assert reader.run(later).outcome == "completed"
         assert reader.run(run.id).outcome == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_inherited_unknown_measurement_survives_with_unavailable_evidence(project):
+    from loam.client import Refused
+    from loam.models import Question
+
+    class Render(Adapter):
+        def describe(self):
+            flag = Question(id="flag", measurement="flag", type="boolean")
+            return {
+                "revision": "1",
+                "methods": [
+                    dict(name="checks", scope="sample", parameters=[], outputs=[flag.model_dump()])
+                ],
+            }
+
+        async def execute(self, ctx, assignment, report):
+            await report.finished(1, "completed", {}, [])
+            return ExecutionResult()
+
+    adapter = Render()
+    _, reader, _ = project
+    question = {"id": "q", "measurement": "flag", "type": "boolean", "parameters": {"bad": 1}}
+    rubric = {
+        "questions": [question],
+        "summaries": [{"id": "s", "operation": "fraction", "question": "q"}],
+    }
+    with pytest.raises(Refused) as caught:
+        start(project, adapter, rubric=rubric)
+    assert caught.value.errors[0]["field"] == "rubric.questions.0.parameters.bad"
+    question["measurement"] = "retired"
+    parent, task = start(project, adapter, rubric=rubric)
+    await task
+    engine, _, reviews = project
+    request = {
+        "parent": parent,
+        "execution": {"count": 1},
+        "source": {"kind": "edits", "edits": [{"value": 128}]},
+    }
+    child = engine.submit(reader, adapter, "change", request, reviews)["id"]
+    await engine.jobs[reader.root, child].task
+    [obs] = reader.observations(change=child)
+    assert obs.outcome == "completed" and obs.rubric == reader.change(parent).rubric
+    assert obs.rubric.summaries[0].predicate.value is True
+    [answer] = obs.answers
+    assert answer.unavailable and "retired" in answer.unavailable
+    result = reader.summarize(obs.rubric, "s", obs.subjects, [answer.id])
+    assert result.value is None and result.missing == 1

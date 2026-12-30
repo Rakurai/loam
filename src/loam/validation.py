@@ -18,6 +18,7 @@ from typing import Annotated, Any, Literal
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 
 from .adapter import Adapter
+from .catalog import ParameterError, effective_question
 from .client import Refused
 from .models import Change, PathRef, Predicate, Question, Rubric, Run, Subject, Summary
 from .models import Model as _Record
@@ -241,7 +242,9 @@ def _ref(ref: Any, field: str, root: Path, errors: Errors) -> dict[str, str] | N
     return {"location": checked.location, "path": path}
 
 
-def validate_rubric(value: Any, field: str, errors: Errors) -> dict[str, Any]:
+def validate_rubric(
+    value: Any, field: str, errors: Errors, methods: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     empty = Rubric().model_dump(mode="json")
     try:
         shape = _RubricShape.model_validate(value)
@@ -262,6 +265,11 @@ def validate_rubric(value: Any, field: str, errors: Errors) -> dict[str, Any]:
         if q.id in questions:
             _err(errors, f"{at}.id", f"duplicate question id {q.id!r}")
             continue
+        if methods:
+            try:
+                q = _Question.model_validate(effective_question(methods, q).model_dump())
+            except ParameterError as exc:
+                _err(errors, f"{at}.{exc.field}", str(exc))
         questions[q.id] = q
         _question(q, at, errors)
     summaries: list[_Summary] = []
@@ -321,6 +329,9 @@ def _summary(s: _Summary, at: str, questions: dict[str, _Question], errors: Erro
         if s.operation in ("median", "range") and not numeric:
             _err(errors, f"{at}.operation", f"{s.operation} requires an integer or number question")
         return
+    if pred is None and q.type == "boolean":
+        s.predicate = _Predicate(op="eq", value=True)
+        return
     if pred is None:
         _err(errors, f"{at}.predicate", "a fraction summary requires a predicate")
         return
@@ -375,6 +386,7 @@ def _execution(
     defaults: dict[str, Any],
     root: Path,
     errors: Errors,
+    methods: list[dict[str, Any]],
 ) -> dict[str, Any]:
     if isinstance(value, dict) and "count" not in value:
         value = {**value, "count": defaults.get("count", defaults.get("samples", 1))}
@@ -392,7 +404,7 @@ def _execution(
     if scoring is None:
         scoring = "original"
     if isinstance(scoring, dict):
-        scoring = validate_rubric(scoring, f"{field}.scoring", errors)
+        scoring = validate_rubric(scoring, f"{field}.scoring", errors, methods)
     elif scoring not in ("original", "none"):
         _err(errors, f"{field}.scoring", "must be 'original', 'none' or a rubric")
         scoring = "original"
@@ -428,6 +440,7 @@ def _change(
     limits: dict[str, Any],
     known: dict[str, Change],
     errors: Errors,
+    methods: list[dict[str, Any]],
 ) -> dict[str, Any]:
     failed = _shape(_ChangeRequest, req, "", errors)
 
@@ -469,15 +482,14 @@ def _change(
 
     rubric_in = req.get("rubric")
     if rubric_in is None:
-        rubric = (
+        rubric_in = (
             parent.rubric.model_dump(mode="json") if parent is not None else Rubric().model_dump()
         )
-    else:
-        rubric = validate_rubric(rubric_in, "rubric", errors)
+    rubric = validate_rubric(rubric_in, "rubric", errors, methods)
 
     execution = None
     if req.get("execution") is not None and kind != "import":
-        execution = _execution(req["execution"], "execution", defaults, root, errors)
+        execution = _execution(req["execution"], "execution", defaults, root, errors, methods)
 
     judged = _has_judge(rubric) or (
         execution is not None
@@ -528,6 +540,7 @@ def _execute(
     limits: dict[str, Any],
     known: dict[str, Change],
     errors: Errors,
+    methods: list[dict[str, Any]],
 ) -> dict[str, Any]:
     failed = _shape(_ExecuteRequest, req, "", errors)
     cid = None if "change" in failed else req.get("change")
@@ -541,13 +554,17 @@ def _execute(
             _err(errors, "change", f"change {cid!r} retains no artifact")
     execution: dict[str, Any] = {}
     if "execution" not in failed:
-        execution = _execution(req["execution"], "execution", defaults, root, errors)
+        execution = _execution(req["execution"], "execution", defaults, root, errors, methods)
     scoring = execution.get("scoring")
     judged = False
     if isinstance(scoring, dict):
         judged = _has_judge(scoring)
     elif scoring == "original" and change is not None:
-        judged = _has_judge(change.rubric.model_dump(mode="json"))
+        judged = _has_judge(
+            validate_rubric(
+                change.rubric.model_dump(mode="json"), "execution.scoring", errors, methods
+            )
+        )
     applicable = {"seconds"} | ({"agent_turns"} if judged else set())
     resolved = validate_limits(req.get("limits"), applicable, limits, errors)
     return {"change": cid, "execution": execution, "limits": resolved}
@@ -558,12 +575,13 @@ def _observe(
     limits: dict[str, Any],
     runs: list[Run],
     errors: Errors,
+    methods: list[dict[str, Any]],
 ) -> dict[str, Any]:
     failed = _shape(_ObserveRequest, req, "", errors)
     if "rubric" in failed:
         rubric = Rubric().model_dump(mode="json")
     else:
-        rubric = validate_rubric(req["rubric"], "rubric", errors)
+        rubric = validate_rubric(req["rubric"], "rubric", errors, methods)
 
     by_run = {r.id: r for r in runs}
     tables = {
@@ -631,12 +649,13 @@ def validate(
     if not isinstance(request, dict):
         raise Refused([{"field": "request", "message": "must be an object"}])
 
+    methods = adapter.describe().get("methods", [])
     if kind == "change":
-        cleaned = _change(request, root, defaults, limits, known, errors)
+        cleaned = _change(request, root, defaults, limits, known, errors, methods)
     elif kind == "execute":
-        cleaned = _execute(request, root, defaults, limits, known, errors)
+        cleaned = _execute(request, root, defaults, limits, known, errors, methods)
     else:
-        cleaned = _observe(request, limits, runs, errors)
+        cleaned = _observe(request, limits, runs, errors, methods)
 
     if not errors:
         check = copy.deepcopy(cleaned)

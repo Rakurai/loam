@@ -18,6 +18,9 @@ from loam.validation import (
 
 
 class _Adapter:
+    def describe(self) -> dict:
+        return {}
+
     def check_request(self, kind: str, request: dict[str, Any], settings: dict[str, Any]) -> list:
         return []
 

@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from . import models as m
 from .adapter import Assignment, Context, ProgressStage, Validation
+from .catalog import effective_question
 from .diagnostics import fault, log
 from .job import Item, Job, Judge
 from .scoring import score, subjects
@@ -288,6 +289,11 @@ class Work(Job):
                 if scoring == "none"
                 else m.Rubric.model_validate(scoring)
             )
+            if scoring == "original" and (methods := self.adapter.describe().get("methods")):
+                rubric = m.Rubric(
+                    questions=[effective_question(methods, q) for q in rubric.questions],
+                    summaries=rubric.summaries,
+                )
             run.started_at = now()
             run.phase = "Rendering"
             record = c if run.origin == "construction" else run
