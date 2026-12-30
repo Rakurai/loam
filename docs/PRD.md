@@ -32,6 +32,10 @@ Question names alone cannot establish equivalence. Expose full definitions, incl
 
 Stop the requested work without interrupting unrelated work. Keep available results and explain where work stopped. An external render may finish later. Unexpected service loss carries no recovery guarantee for unfinished work. Completed records remain readable. Crash recovery, automatic replay and duplicate suppression are outside scope.
 
+Give local observers an immediate view of current project work and recent transitions, then report changes as they happen. Relate each live item to the independent request that started it, including attached work after the request’s own record ends. Expose when the operation and its current stage began. Distinguish waiting for model capacity, execution capacity or the target queue from assigned work awaiting a model response.
+>
+Surface observed agent assignments, requests, skill and tool activity, corrections, validation, execution, scoring, stops and outcomes. Include available timings and usage. Generate updates mechanically, without model narration or private payloads. Keep recent history bounded. Losing observers or progress information must leave work, limits, evidence, stop behavior and offline inspection intact.
+
 **L8 · Inspect offline.** A shared reader exposes structured facts about lineage, edits, runs, observations, failures and available files. Readers can traverse parent, child and reference relationships without interpreting private consumer records or adapter storage. Completed work and summaries remain accessible after moving the project, without the original inputs, models or execution environment. Further execution may require stable external inputs. Identify missing dependencies when needed. Keep credentials out of project evidence.
 
 ## Acceptance examples
@@ -40,6 +44,9 @@ Stop the requested work without interrupting unrelated work. Keep available resu
 - Four samples are requested. The first produces an image and mask. A later sample fails. The workflow remains fixed and both files survive a scoring failure.
 - A measurement returns zero, another four and a third is unavailable. The median is two with coverage two of three. Repeating a judgment leaves the earlier answer independently retrievable.
 - Close the caller during execution. Inspect the result from another caller. Then stop the service and recompute a summary with the reader.
+
+- With one builder slot and two changes, show only the assigned builder as working. The other is waiting for capacity. A correction stays under the original request.
+- Observe scoring continuing after a run ends while a later Execute on the same change proceeds. Show two independent operations. Disconnect a reader and confirm both continue.
 
 ## Scope transfer
 

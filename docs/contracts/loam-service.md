@@ -41,6 +41,7 @@ Return at least one error on refusal. Name the affected request field with dotte
 | `execute(project, request)` | Accept another execution and return its run ID. |
 | `observe(project, request)` | Accept an independent observation and return its observation ID. |
 | `activity(project)` | Snapshot of all queued and active work in this project. |
+| `stream(project)` | Project activity and history over Server-Sent Events (SSE). |
 | `stop(project, id)` | Request the scoped stop in section 5. Return the IDs signaled. |
 
 Opening an existing project, reading evidence and summarizing answers use the reader directly. No service call is required for those operations. Discovery and review calls return their results directly. Only Change, Execute and Observe enqueue project work.
@@ -113,6 +114,29 @@ Apply the stop to queued work too. A change stop prevents its submission from st
 
 When the service is unreachable, live state is unknown. After restart, a successful activity lookup excludes abandoned work. Refresh the reader to distinguish an ended record from an unfinished one with no live owner. The latter is no longer running in Loam. Accepted records survive restart, including queued requests that never started. While alive, Loam retries a failed terminal write using the already computed result and keeps the operation visible until publication. No recovery, replay, duplicate suppression or inferred stop record is promised after restart.
 
+### Live project activity
+
+POST `/activity/stream` with JSON `{"project":"<absolute directory>"}` under the same loopback and origin policy. Refuse invalid requests before streaming with HTTP 422 and the usual errors. Respond with `text/event-stream`. Scope is the requested project for this connection. No private path is echoed. Each named message has a JSON data object whose type matches the SSE event name.
+
+- **snapshot** immediately replaces current items and history on every connection, including idle (empty items). Capture and register the subscriber together. History contains the available chronological events. Evict older detail before major events at the 2,000 event bound. Set gap when history has been evicted.
+- **activity** replaces the entire live list and health without changing history. Both snapshot and activity carry scope `project` and health `live`. Treat disconnect as stale until a fresh snapshot. No replay cursor, durable log, mutation, restart guarantee or automatic work resubmission. Bound slow readers and disconnect on overflow. Transport comments keep the connection alive.
+- **event** appends one historical entry. Keep order as emitted. Include record id, root, change_id (null for independent observations), UTC time at, source (Loam, Agents, comfy-opt or ComfyUI), level (summary or detail), kind and a safe mechanical label. Use `sample_retained`, `completed`, `failed` and `stopped` for evidence refresh. Restrict facts to identifiers, roles, model and tool names, counts, stages, durations, usage where known and diagnostic categories. Exclude prompts, reasoning, raw arguments and results, credentials, paths and bytes.
+
+Live items use the polling id, kind and state vocabulary. Keep polling unchanged. Root is the independently accepted ID, retained across provisional work, publication and attached scoring. Stop still targets individual records. accepted_at is that root’s acceptance, even while queued. phase describes the current stage. phase_at marks its start and updated_at the last observation. Times are UTC ISO strings. wait is model or execution capacity, target queue, samples between scoring batches, or null. An assigned model awaiting a response is active. Include nullable attempt, draw and progress. Replace numeric readings without resetting phase time, coalescing rapid updates to about four per second. Clear readings on stage change or loss. Publication rules above apply. Reporting and observers must never consume work capacity or control deadlines.
+
+In this example F has finished construction. Its run and scoring share F while a new Execute waits independently. Scoring ends and the next live list removes it.
+
+~~~text
+event: snapshot
+data: {"type": "snapshot", "scope": "project", "health": "live", "gap": false, "items": [{"id": "rF", "kind": "run", "state": "active", "phase": "KSampler · node 5", "root": "F", "change_id": "F", "accepted_at": "2026-01-10T09:00:01Z", "phase_at": "2026-01-10T09:00:20Z", "updated_at": "2026-01-10T09:00:28Z", "wait": null, "attempt": null, "draw": 2, "progress": {"label": "KSampler · node 5", "value": 12, "maximum": 30}, "source": "ComfyUI"}, {"id": "oF", "kind": "observation", "state": "active", "phase": "Scoring", "root": "F", "change_id": "F", "accepted_at": "2026-01-10T09:00:01Z", "phase_at": "2026-01-10T09:00:19Z", "updated_at": "2026-01-10T09:00:19Z", "wait": null, "attempt": null, "draw": null, "progress": null, "source": "Loam"}, {"id": "rG", "kind": "run", "state": "queued", "phase": "Waiting for execution capacity", "root": "rG", "change_id": "F", "accepted_at": "2026-01-10T09:00:24Z", "phase_at": "2026-01-10T09:00:24Z", "updated_at": "2026-01-10T09:00:24Z", "wait": "execution", "attempt": null, "draw": null, "progress": null, "source": "Loam"}], "history": [{"type": "event", "at": "2026-01-10T09:00:18Z", "source": "Loam", "level": "summary", "id": "F", "root": "F", "change_id": "F", "kind": "completed", "label": "Change completed"}]}
+
+event: event
+data: {"type": "event", "at": "2026-01-10T09:00:29Z", "source": "Loam", "level": "summary", "id": "oF", "root": "F", "change_id": "F", "kind": "completed", "label": "Observation completed"}
+
+event: activity
+data: {"type": "activity", "scope": "project", "health": "live", "gap": false, "items": [{"id": "rF", "kind": "run", "state": "active", "phase": "KSampler · node 5", "root": "F", "change_id": "F", "accepted_at": "2026-01-10T09:00:01Z", "phase_at": "2026-01-10T09:00:20Z", "updated_at": "2026-01-10T09:00:28Z", "wait": null, "attempt": null, "draw": 2, "progress": {"label": "KSampler · node 5", "value": 12, "maximum": 30}, "source": "ComfyUI"}, {"id": "rG", "kind": "run", "state": "queued", "phase": "Waiting for execution capacity", "root": "rG", "change_id": "F", "accepted_at": "2026-01-10T09:00:24Z", "phase_at": "2026-01-10T09:00:24Z", "updated_at": "2026-01-10T09:00:24Z", "wait": "execution", "attempt": null, "draw": null, "progress": null, "source": "Loam"}]}
+~~~
+
 ## 6. Concurrency and limits
 
 Loam defines these request keys in `limits`. The `limits()` call publishes defaults and ceilings. Omitted applicable keys take their defaults. Record effective values for Change and Execute. Reject unsupported keys and out-of-range overrides before acceptance.
@@ -138,3 +162,4 @@ Start a work allowance when its assignment begins. Exclude Loam queue time, incl
 3. **Choose the stop target.** In separate trials, stop rF and finish scoring retained files, stop oF and continue rendering, or stop F and end both. A separate Execute on F remains unaffected by a stop of F.
 4. **Follow an Optimus try.** Keep the returned change ID. Read its retained run and attached answers, then request an independent observation across tries. Stopping the exploration requires Optimus to stop its separately commissioned work. Loam needs no exploration identity.
 5. **Reconnect.** Close Studio during a run and reopen it. Match live entries to records without duplicate cards. After a service restart, preserve existing evidence, show inactive unfinished work and refresh a lost preparation explicitly.
+6. **Stream work.** Accept two changes with one builder slot. Confirm the wait, acquisition and correction keep their original roots. Reconnect during execution. Replace recent history and confirm a separate Execute remains independent during attached scoring.

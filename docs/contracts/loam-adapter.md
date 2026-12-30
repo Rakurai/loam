@@ -49,6 +49,8 @@ Assignment = {artifact: Path, controls: Object, inputs: Bindings, count: integer
               first_number: integer, submitted_dir: Path, outputs_dir: Path,
               output_scope: string}
 execute reports
+    progress(draw: integer, stage: ProgressStage, label: string? = null,
+             value: integer? = null, maximum: integer? = null)
     submitted(draw: integer, evidence: Object)
     output(draw: integer, path: Path, media_type: string)
     finished(draw: integer, outcome: "completed" | "failed",
@@ -135,6 +137,16 @@ Loam uses the same commissioning facility for its builder and for assignments re
 Favor tools that inspect only relevant material and write results mechanically. The builder submits structured edits, control changes and a concise summary. Loam applies the edits to the working copy through the adapter and validates the result. Assignments may include ordered image labels and local files. Loam attaches each label and image in order before the questions. The standard judge uses no tools and returns answers keyed to the requested pairs. Neither assignment needs to generate a project record. Preparation, editable copy, exact application, validation and ComfyUI rendering require no agent. Studio’s own conversation remains independent.
 
 ## 6. Execute and report
+
+### Optional live detail
+
+Await `progress` with the assigned draw number. `ProgressStage` is one of `submitting`, `accepted`, `queued`, `executing`, `cache`, `node`, `step`, `error`, `unavailable`, `retrieving`. Use safe display facts only. For comfy-opt the target reports queued, executing, cache, node, step and error. The adapter reports the remaining stages. Only report acceptance after confirmation. A submission record may describe a failed attempt. Leaving a queue alone cannot establish execution.
+
+Each stage except step is a transition, clearing the prior reading. Identify a node by class and identifier, for example `progress(1, "node", "KSampler · node 5")`. Follow with `progress(1, "step", "KSampler · node 5", 18, 30)` to replace the node-local reading without adding history or restarting its clock. A second KSampler has its own node identifier and start. If visibility is lost, report `progress(1, "unavailable")` and continue normal checks and retrieval.
+
+Progress is best effort. Drop failures without delaying or interrupting work. It has no bearing on deadlines, queue accounting, diagnostics, submission, output or finished evidence. Never include private inputs, tool payloads or raw errors.
+
+### Required evidence
 
 Loam supplies a fixed candidate, effective controls, bound data inputs, requested count, starting draw number and isolated submission and output locations. Use the same call for construction and later Execute. The adapter owns domain scheduling within that run. Loam owns the count already recorded for the change.
 
