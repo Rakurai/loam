@@ -4,7 +4,13 @@ import asyncio
 import json
 
 import pytest
-from claude_agent_sdk import ResultMessage
+from claude_agent_sdk import (
+    AssistantMessage,
+    ResultMessage,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+)
 from fastapi.testclient import TestClient
 
 from loam import agents, builder, service
@@ -60,7 +66,7 @@ class Builder:
         pass
 
     async def query(self, prompt):
-        assert self.options.tools == []
+        assert self.options.tools[:1] == ["Read"]
         if self.resume:
             assert "unsupported size" in prompt
         else:
@@ -215,21 +221,30 @@ async def test_stop_keeps_usage_from_the_last_agent_result(project, monkeypatch)
 @pytest.mark.asyncio
 async def test_prose_json_after_skill_fails_with_diagnostic_and_usage(project, monkeypatch):
     engine, reader, _ = project
-    skill = reader.root / "skills" / "resize" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text("---\nname: resize\n---\nUse supported sizes.")
+    plugin = reader.root / "plugin"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "sizes"}')
+    for name in ("resize", "new-workflow"):
+        (plugin / "skills" / name).mkdir(parents=True)
+        (plugin / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\nBody.")
 
     class Equipped(Adapter):
         def equipment(self, settings):
-            return [*super().equipment(settings), {"effect": "edit", "skill": str(reader.root)}]
+            return [*super().equipment(settings), {"effect": "edit", "skill": str(plugin)}]
 
     class ProseOnly(Builder):
         async def query(self, prompt):
             await super().query(prompt)
-            load = self.options.mcp_servers["loam"]["load_skill"]
-            assert not (await load.handler({"name": "resize"}))["is_error"]
+            options = self.options
+            assert options.tools == ["Read", "Skill"] and options.skills == ["sizes:resize"]
+            assert options.plugins == [{"type": "local", "path": str(plugin)}]
+            assert options.env["CLAUDE_CODE_SIMPLE"] == "" and options.can_use_tool is None
 
         async def receive_response(self):
+            yield AssistantMessage(
+                [ToolUseBlock("skill-1", "Skill", {"skill": "sizes:resize"})], "m"
+            )
+            yield UserMessage([ToolResultBlock("skill-1", "Body.", False)])
             async for message in super().receive_response():
                 message.result = json.dumps(message.structured_output)
                 message.structured_output = None
@@ -245,6 +260,7 @@ async def test_prose_json_after_skill_fails_with_diagnostic_and_usage(project, m
     assert any(e.kind == "warning" and "StructuredOutput" in e.label for e in history)
     [usage] = change.usage
     assert (usage.input_tokens, usage.output_tokens) == (3, 1)
+    assert [e.label for e in history if e.kind == "skill"] == ["Loaded sizes:resize"]
 
 
 @pytest.mark.asyncio

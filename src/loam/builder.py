@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import json
 import mimetypes
-from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from claude_agent_sdk import create_sdk_mcp_server, tool
+from claude_agent_sdk import SdkPluginConfig, create_sdk_mcp_server, tool
 
 from .models import Change, Diagnostic, Inputs
 from .reader import Reader
-from .skills import skill_tools
 from .storage import bindings, read_json
 
 LARGE = 24_000
@@ -56,6 +54,22 @@ BUILDER_SCHEMA: dict[str, Any] = {
 }
 
 
+def installed_skills(plugins: list[Path]) -> list[str]:
+    """Qualified ``plugin:skill`` names for local plugins, excluding ``new-workflow``."""
+    names: list[str] = []
+    for plugin in plugins:
+        manifest = plugin / ".claude-plugin" / "plugin.json"
+        try:
+            name = json.loads(manifest.read_text()).get("name")
+        except (OSError, ValueError, AttributeError):
+            name = None
+        prefix = name if isinstance(name, str) and name else plugin.name
+        for file in sorted((plugin / "skills").glob("*/SKILL.md")):
+            if file.parent.name != "new-workflow":
+                names.append(f"{prefix}:{file.parent.name}")
+    return names
+
+
 class BuilderPrompt:
     def __init__(
         self,
@@ -66,7 +80,6 @@ class BuilderPrompt:
         equipment: list[dict[str, Any]],
         objections: list[Diagnostic],
         must_keep: dict[str, Any],
-        on_skill: Callable[[str], None] | None = None,
     ) -> None:
         self._root = Path(root)
         self._candidate = Path(candidate)
@@ -106,7 +119,9 @@ class BuilderPrompt:
                 f"ref{i}": reader.change(cid) for i, cid in enumerate(change.references, 1)
             }
         names = [*(self._templates if is_new else ()), *self._references]
-        tools = skill_tools(plugins, on_skill)
+        self.plugins: list[SdkPluginConfig] = [{"type": "local", "path": str(p)} for p in plugins]
+        self.skills: list[str] = installed_skills(plugins)
+        tools: list[Any] = []
         if names:
             tools.append(self._start_from_tool(names))
         if self._references:
@@ -119,7 +134,6 @@ class BuilderPrompt:
         text = _compact(text) if text else ""
         large = len(text) > LARGE
         self.servers: dict[str, Any] = servers
-        self.allowed: list[Path] = [self._candidate] if large else []
         self.images: list[tuple[str, Path]] = (
             [] if objections else _images(self._root, change.submission.inputs)
         )
