@@ -44,7 +44,7 @@ Surface observed agent assignments, requests, skill and tool activity, correctio
 
 ## Acceptance examples
 
-- Two callers construct siblings from A. One supplies an invalid candidate. The other succeeds after a delegated correction. A is unchanged. Outcomes and costs remain attributable to each request, and both are visible in project history.
+- Two callers construct siblings from A. One supplies an invalid candidate. The other succeeds after a delegated correction. A is unchanged. Outcomes and reported usage remain attributable to each request, and both are visible in project history.
 - Four samples are requested. The first produces an image and mask. A later sample fails. The workflow remains fixed and both files survive a scoring failure.
 - A measurement returns zero, another four and a third is unavailable. The median is two with coverage two of three. Repeating a judgment leaves the earlier answer independently retrievable.
 - Close the caller during execution. Inspect the result from another caller. Then stop the service and recompute a summary with the reader.

@@ -85,7 +85,7 @@ Use `candidate` for an artifact defect, `dependency` for a required resource tha
 
 A writer may add facts to an unfinished record. Publish each record atomically. Readers can observe progress across records at different instants. A missing related record during a write can be read again. No transactional snapshot across a project is promised. Ended records are immutable. A later answer, run or retry has its own identity.
 
-Charge each activity once. Changes own construction and superseded attempts, runs own execution of the retained artifact, observations own measurement and judgment. Usage lists exclude linked records. An empty list means no commissioned role work. For work with unavailable accounting, include an entry with unknown fields. Do not sum elapsed wall times as if parallel activities were serial. An explicit stop retains available results. Unexpected process loss has no recovery guarantee.
+Record usage for each activity once. Historical records can include `cost_usd`. Loam leaves it unset for new agent work. An unknown value is distinct from zero. Changes own construction and superseded attempts, runs own execution of the retained artifact, observations own measurement and judgment. Usage lists exclude linked records. An empty list means no commissioned role work. For work with unavailable accounting, include an entry with unknown fields. Do not sum elapsed wall times as if parallel activities were serial. An explicit stop retains available results. Unexpected process loss has no recovery guarantee.
 
 ## 3. Construction and lineage
 
