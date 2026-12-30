@@ -59,7 +59,7 @@ Prepare accepts a `PrepareSource`. A `path` identifies a local file or directory
 
 The handle binds the capture to its project and basis. The caller can resolve control choices and edit the summary, inputs, rubric and execution request before approval. If an edit changes executable content or the basis, prepare and review the new result. Approval uses the captured executable and companions, including any `reference_image`. Never reread the canvas or convert the source again. A reference image survives workspace removal and is excluded from scoring.
 
-A refused Change leaves its handle usable. Acceptance takes ownership of the capture and consumes the handle, including while queued. Discard releases only an unused handle. There is no timer. Clear leftover preparations on service startup. Handles from an earlier process are invalid after a restart. Trellis keeps typed choices in its draft and requests a fresh review after handle loss. A consumed handle is never required to reconstruct Retry.
+A refused Change leaves its handle usable. Acceptance takes ownership of the capture and consumes the handle, including while queued. Discard releases only an unused handle. There is no timer. After a restart, the service recognizes no previous preparations or handles. Trellis keeps typed choices in its draft and requests a fresh review after handle loss. A consumed handle is never required to reconstruct Retry.
 
 ## 4. Commissioning work
 
