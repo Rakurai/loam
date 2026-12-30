@@ -276,3 +276,13 @@ class Problem(Model):
     id: str | None = None
     path: str | None = None
     reason: str = ""
+
+
+class Request(Model):
+    """The original reusable request for a change (Submission(id))."""
+
+    change: str
+    parent: str | None = None
+    references: list[str] = Field(default_factory=list)
+    rubric: Rubric = Field(default_factory=Rubric)
+    submission: Submission
