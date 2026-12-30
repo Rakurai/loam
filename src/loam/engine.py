@@ -133,6 +133,11 @@ class Engine:
             elif isinstance(item, m.Observation):
                 if not item.started_at:
                     job.finish(item, "stopped")
+                elif target not in job.busy:
+                    # Cancel only this observation's wait. Semaphore acquisition is cancellable.
+                    waiter = job.task if item is job.primary else job.observing
+                    if waiter:
+                        waiter.cancel()
                 job.dirty.set()
         return {"signaled": sorted(targets)}
 

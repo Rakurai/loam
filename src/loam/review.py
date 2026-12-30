@@ -104,6 +104,8 @@ class ReviewStore:
         b = basis(root, change)
         assert b
         companions = [Companion(c.role, root / c.path) for c in change.companions]
+        execution = change.submission.execution
+        initial = execution.inputs if execution else {}
         ctx = Context(
             settings,
             [b.artifact] + [c.path for c in companions],
@@ -111,7 +113,11 @@ class ReviewStore:
             {},
             None,
             asyncio.Event(),
+            inputs=bindings(root, change.submission.inputs | initial),
         )
         destination.parent.mkdir(exist_ok=True, parents=True)
-        issues = await adapter.editable_copy(ctx, b.artifact, companions, b.controls)
+        try:
+            issues = await adapter.editable_copy(ctx, b.artifact, companions, b.controls)
+        except ValueError as exc:
+            raise error("change.inputs", str(exc)) from exc
         return {"path": destination, "limitations": issues}

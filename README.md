@@ -29,7 +29,7 @@ nullable, list and dict fields default). By default each call reads files afresh
 | `resolve(path)`, `files(run)` | `Resolved` (presence), `Files` (`recorded`, `missing` output IDs, `unrecorded` paths) |
 | `observations(change=None, run=None, subjects=None)` | `list[Observation]`, each once; filters AND together. Change/run match contained subjects and requests whose `source_run` is that run |
 | `observation(id)`, `answer(id)`, `answer_observation(id)` | `Observation`, `Answer`, owning `Observation` |
-| `Reader.match(q1, q2)` | `bool`; equality of every `Question` field except `id` |
+| `Reader.match(q1, q2)` | `bool`; equality of every `Question` field except `id`, and except `text` when the method is `measure` |
 | `latest(question, subjects, observations=None)` | `list[Answer]`: one available answer per subject, greatest `at`, ties to the greatest answer ID |
 | `newer_unavailable(question, subjects, observations=None)` | unavailable answers newer than the selected one |
 | `summarize(rubric, summary, subjects, answers)` | `Summarized` with `answer_ids`, `contributing_ids`, `total`, `available`, `missing`, `value` |

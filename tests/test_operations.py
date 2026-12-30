@@ -399,8 +399,14 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
             label, content, task = message["message"]["content"]
             assert "photo.png" in label["text"] and content["source"]["data"] == "cGhvdG8="
             assert "ref1: Red kite" in task["text"] and ref not in task["text"]
-            assert 'Must keep: {"original":true}' in task["text"]
-            assert 'Controls: {"policy":"fixed"}' in task["text"]
+            lines = task["text"].splitlines()
+
+            def section(label):
+                [line] = [x for x in lines if x.startswith(f"{label}: ")]
+                return json.loads(line.removeprefix(f"{label}: "))
+
+            assert section("Must keep") == {"original": True}
+            assert section("Controls") == {"policy": "fixed"}
             read = self.options.mcp_servers["loam"]["read_reference"]
             response = await read.handler({"name": "ref1"})
             assert json.loads(response["content"][0]["text"])["color"] == "red"
@@ -557,7 +563,12 @@ async def test_inherited_unknown_measurement_survives_with_unavailable_evidence(
             return {
                 "revision": "1",
                 "methods": [
-                    dict(name="checks", scope="sample", parameters=[], outputs=[flag.model_dump()])
+                    {
+                        "name": "checks",
+                        "scope": "sample",
+                        "parameters": [],
+                        "outputs": [flag.model_dump()],
+                    }
                 ],
             }
 
@@ -593,3 +604,122 @@ async def test_inherited_unknown_measurement_survives_with_unavailable_evidence(
     assert answer.unavailable and "retired" in answer.unavailable
     result = reader.summarize(obs.rubric, "s", obs.subjects, [answer.id])
     assert result.value is None and result.missing == 1
+
+
+@pytest.mark.asyncio
+async def test_editable_copy_binds_construction_inputs_overlaid_by_initial_execution(project):
+    from loam.client import Refused
+    from loam.models import ExecutionSpec, PathRef, Run
+
+    class Copying(Adapter):
+        async def editable_copy(self, ctx, artifact, companions, controls):
+            if not ctx.inputs["photo"].exists():
+                raise ValueError("Missing photo")
+            ctx.write_paths[0].write_bytes(
+                ctx.inputs["photo"].read_bytes() + ctx.inputs["mask"].read_bytes()
+            )
+            return []
+
+    def ref(folder):
+        path = reader.root / folder / "input.png"
+        path.parent.mkdir()
+        path.write_bytes(folder.encode())
+        return PathRef(location="project", path=f"{folder}/input.png")
+
+    _, reader, reviews = project
+    adapter = Copying()
+    cid, task = start(project, adapter)
+    await task
+    change = reader.change(cid)
+    change.submission.inputs = {"photo": ref("original"), "mask": ref("mask")}
+    change.submission.execution = ExecutionSpec(inputs={"photo": ref("override")})
+    write(reader.root, change)
+    write(
+        reader.root,
+        Run(
+            id="later",
+            change=cid,
+            adapter=change.adapter,
+            accepted_at=change.ended_at,
+            origin="execute",
+            inputs={"photo": ref("later")},
+        ),
+    )
+    destination = reader.root / "copy" / "workflow.json"
+    await reviews.editable_copy(reader.root, adapter, {}, reader.change(cid), destination)
+    assert destination.read_bytes() == b"overridemask"
+    destination.write_bytes(b"operator edit")
+    with pytest.raises(Refused):
+        await reviews.editable_copy(reader.root, adapter, {}, change, destination)
+    assert destination.read_bytes() == b"operator edit"
+    (reader.root / "override/input.png").unlink()
+    with pytest.raises(Refused, match="Missing photo"):
+        await reviews.editable_copy(
+            reader.root, adapter, {}, change, destination.with_name("second.json")
+        )
+
+
+@pytest.mark.asyncio
+async def test_stopping_an_observation_waiting_for_model_capacity_leaves_the_holder_alone(project):
+    from loam.adapter import AgentAssignment
+    from loam.models import Method
+
+    holding, release = asyncio.Event(), asyncio.Event()
+    commissioned: list[str] = []
+
+    class Judged(Adapter):
+        async def execute(self, ctx, assignment, report):
+            await report.finished(1, "completed", {}, [])
+            return ExecutionResult()
+
+        async def observe(self, ctx, questions, subjects, report):
+            await ctx.agents.commission(AgentAssignment("judge", "look", [], [], {}))
+            for subject in subjects:
+                await report.answer(subject.subject, questions[0].id, {"value": 1}, Method())
+
+    async def hold(self, assignment):
+        commissioned.append(assignment.role)
+        holding.set()
+        await release.wait()
+        return {}
+
+    engine, reader, reviews = project
+    adapter = Judged()
+    cid, task = start(project, adapter, execution={"count": 1, "scoring": "none"})
+    await task
+    [run] = reader.runs(cid)
+    question = {"id": "q", "scope": "run", "measurement": "m", "type": "integer"}
+    request = {"subjects": [{"kind": "run", "id": run.id}], "rubric": {"questions": [question]}}
+
+    def observe():
+        oid = engine.submit(reader, adapter, "observe", request, reviews)["id"]
+        return oid, engine.jobs[reader.root, oid].task
+
+    def waiting(oid):
+        return any(
+            i.id == oid and i.wait == "model" for i in engine.feeds[reader.root].snapshot().items
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(agents.Facility, "commission", hold)
+        async with asyncio.timeout(4):
+            first, first_task = observe()
+            await holding.wait()
+            second, second_task = observe()
+            while not waiting(second):
+                await asyncio.sleep(0.01)
+            assert engine.stop(reader.root, second)["signaled"] == [second]
+            done, _ = await asyncio.wait({second_task}, timeout=1)
+            assert done, "Stop did not release the waiting observation"
+            assert reader.observation(second).outcome == "stopped"
+            assert not first_task.done()
+            release.set()
+            await first_task
+            third, third_task = observe()
+            await third_task
+    assert reader.observation(first).outcome == "completed"
+    assert len(reader.observation(first).answers) == 1
+    assert reader.observation(second).answers == []
+    assert reader.observation(second).usage == []
+    assert reader.observation(third).outcome == "completed"
+    assert commissioned == ["judge", "judge"]

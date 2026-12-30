@@ -52,11 +52,12 @@ def test_snapshot_reads_each_record_once(program: Path):
     assert [p.path for p in reader.problems] == ["observations/o1.json"]
 
 
-def test_problems_list_each_unreadable_path_once(program: Path):
+def test_problems_list_each_unreadable_path_once_and_siblings_stay_readable(program: Path):
+    siblings = ids(Reader(program).observations())
     (program / "observations/bad.json").write_text("{")
     (program / "changes/P/runs/r1/run.json").write_text("{")
     reader = Reader(program)
-    reader.observations()
+    assert ids(reader.observations()) == siblings
     reader.observations()
     reader.changes()
     reader.runs("P")

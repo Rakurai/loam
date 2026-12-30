@@ -263,6 +263,7 @@ class Judge:
     async def commission(self, assignment: AgentAssignment) -> Object:
 
         j, o = self.job, self.item
+        j.guard(o)
         model = j.models["judge"]
         async with j.slot(o.id, "agents_per_model", model):
             j.guard(o)

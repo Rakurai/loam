@@ -130,12 +130,6 @@ def test_match_ignores_id():
     assert not Reader.match(a, b.model_copy(update={"unit": "px"}))
 
 
-def test_unreadable_record_skipped(comfy: Reader):
-    (comfy.root / "observations/bad.json").write_text("{")
-    assert len(comfy.observations()) == 3
-    assert comfy.problems and comfy.problems[0].path == "observations/bad.json"
-
-
 def test_missing_source_reported(comfy: Reader):
     (comfy.root / "changes/C/artifact/workflow.json").unlink()
     assert comfy.construction("C").missing == ["changes/C/artifact/workflow.json"]
