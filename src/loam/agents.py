@@ -32,6 +32,7 @@ from claude_agent_sdk import (
 from .adapter import AgentAssignment, Validation
 from .models import Change, Diagnostic, Record, Usage
 from .reader import Reader
+from .skills import skill_tools
 from .storage import bindings
 
 FILE_TOOLS = {
@@ -96,7 +97,7 @@ class Facility:
 
     async def commission(self, assignment: AgentAssignment) -> dict[str, Any]:
         allowed = [Path(p) for p in assignment.files]
-        servers, dirs, guidance = _equipment(assignment.tools, edit=False)
+        servers, _, guidance = _equipment(assignment.tools, edit=False)
         prompt = assignment.instructions
         if allowed:
             prompt += "\nFiles to examine using Read:\n" + "\n".join(map(str, allowed))
@@ -110,7 +111,6 @@ class Facility:
             allowed=allowed,
             writable=[],
             servers=servers,
-            dirs=dirs,
         )
         return out
 
@@ -140,9 +140,8 @@ class Facility:
             "Validate the current candidate and controls files.",
             {"type": "object", "properties": {}},
         )(check)
-        servers: dict[str, Any] = {"loam": create_sdk_mcp_server("loam", tools=[vtool])}
-        extra, dirs, guidance = _equipment(equipment, edit=True)
-        servers.update(extra)
+        servers, plugins, guidance = _equipment(equipment, edit=True)
+        servers["loam"] = create_sdk_mcp_server("loam", tools=[vtool, *skill_tools(plugins)])
 
         context_files = []
         reader = Reader(self.root)
@@ -191,7 +190,6 @@ class Facility:
             allowed=[candidate, cfile, *context_files],
             writable=[candidate, cfile],
             servers=servers,
-            dirs=dirs,
         )
         _reload(cfile, controls)
         return str(out.get("summary", ""))
@@ -208,9 +206,8 @@ class Facility:
         allowed: list[Path],
         writable: list[Path],
         servers: dict[str, Any],
-        dirs: list[Path],
     ) -> dict[str, Any]:
-        return await self._attempts(key, prompt, schema, allowed, writable, servers, dirs, role)
+        return await self._attempts(key, prompt, schema, allowed, writable, servers, role)
 
     async def _attempts(
         self,
@@ -220,7 +217,6 @@ class Facility:
         allowed: list[Path],
         writable: list[Path],
         servers: dict[str, Any],
-        dirs: list[Path],
         role: str,
     ) -> dict[str, Any]:
         while True:
@@ -231,10 +227,10 @@ class Facility:
                 if local and (secs := _seconds()):
                     async with asyncio.timeout(secs):
                         return await self._once(
-                            key, prompt, schema, allowed, writable, servers, dirs, usage, local
+                            key, prompt, schema, allowed, writable, servers, usage, local
                         )
                 return await self._once(
-                    key, prompt, schema, allowed, writable, servers, dirs, usage, local
+                    key, prompt, schema, allowed, writable, servers, usage, local
                 )
             except (AgentStopped, AgentLimit):
                 raise
@@ -271,7 +267,6 @@ class Facility:
         allowed: list[Path],
         writable: list[Path],
         servers: dict[str, Any],
-        dirs: list[Path],
         usage: Usage,
         local: bool,
     ) -> dict[str, Any]:
@@ -301,6 +296,7 @@ class Facility:
             }
         env.update(
             CLAUDE_CONFIG_DIR=str(config),
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
             ENABLE_TOOL_SEARCH="false",
             API_MAX_RETRIES="0",
@@ -331,7 +327,6 @@ class Facility:
             resume=self._sessions.get(key),
             cwd=cwd,
             settings=json.dumps({"cleanupPeriodDays": 36500}),
-            add_dirs=[*dirs],
             env=env,
             output_format={"type": "json_schema", "schema": schema},
             setting_sources=[],
