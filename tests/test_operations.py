@@ -396,7 +396,13 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
 
 @pytest.mark.asyncio
 async def test_live_roots_follow_correction_and_scoring_without_changing_stop(project, monkeypatch):
-    from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock, UserMessage
+    from claude_agent_sdk import (
+        AssistantMessage,
+        SystemMessage,
+        ToolResultBlock,
+        ToolUseBlock,
+        UserMessage,
+    )
 
     from loam.activity import Activity
 
@@ -408,8 +414,15 @@ async def test_live_roots_follow_correction_and_scoring_without_changing_stop(pr
     class SlowBuilder(Builder):
         async def receive_response(self):
             await allow_reply.wait()
+            yield SystemMessage("init", {"tools": ["mcp__loam__start_from"]})
             yield AssistantMessage(
-                [ToolUseBlock("t", "Read", {"file_path": "private path"})], "local"
+                [
+                    ToolUseBlock("t", "mcp__loam__start_from", {"name": "private path"}),
+                    ToolUseBlock("u", "mcp__loam__private_tool", {}),
+                    ToolUseBlock("v", "private_identifier", {}),
+                    ToolUseBlock("w", "mcp__other__start_from", {}),
+                ],
+                "local",
             )
             yield UserMessage([ToolResultBlock("t", "private result")])
             async for message in super().receive_response():
@@ -475,7 +488,8 @@ async def test_live_roots_follow_correction_and_scoring_without_changing_stop(pr
         assert {i.id for i in snapshot.items} == {run.id, obs.id}
         assert all(i.root == cid and i.accepted_at == live[cid].accepted_at for i in snapshot.items)
         assert any(e.kind == "correction" and e.root == cid for e in snapshot.history)
-        assert any(e.kind == "tool" and "Read" in e.label for e in snapshot.history)
+        labels = [e.label for e in snapshot.history if e.kind == "tool"]
+        assert labels[:4] == ["Requested start_from", *(["Unavailable tool requested"] * 3)]
         assert any(e.kind == "usage" and "3 input tokens" in e.label for e in snapshot.history)
         payload = snapshot.model_dump_json()
         assert "unsupported size" not in payload and "private" not in payload

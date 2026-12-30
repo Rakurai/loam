@@ -31,6 +31,7 @@ from claude_agent_sdk import (
     PermissionResultDeny,
     ResultError,
     ResultMessage,
+    SystemMessage,
     ThinkingConfig,
     ToolResultBlock,
     ToolUseBlock,
@@ -342,6 +343,10 @@ class Facility:
 
             self.report("model_request", "Awaiting model response")
             tools: set[str] = set()
+            known = {"StructuredOutput"}
+            if readable:
+                known.add("Read")
+            prefixes = tuple(f"mcp__{server}__" for server in call.servers)
 
             async def watch() -> None:
                 await self.stop.wait()
@@ -351,15 +356,25 @@ class Facility:
             try:
                 async for msg in client.receive_response():
                     log.append(msg)
+                    if isinstance(msg, SystemMessage) and msg.subtype == "init":
+                        # A configured MCP wildcard alone cannot authenticate a tool name.
+                        advertised = msg.data.get("tools")
+                        if isinstance(advertised, list):
+                            known.update(
+                                name
+                                for name in advertised
+                                if isinstance(name, str) and name.startswith(prefixes)
+                            )
                     if isinstance(msg, AssistantMessage):
                         for block in msg.content:
                             if isinstance(block, ToolUseBlock):
                                 tools.add(block.id)
-                                name = block.name.rsplit("__", 1)[-1]
-                                label = (
-                                    name if re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", name) else "tool"
-                                )
-                                self.report("tool", f"Requested {label}")
+                                label = "Unavailable tool requested"
+                                if block.name in known:
+                                    name = block.name.rsplit("__", 1)[-1]
+                                    if re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", name):
+                                        label = f"Requested {name}"
+                                self.report("tool", label)
                     if isinstance(msg, UserMessage) and isinstance(msg.content, list):
                         for block in msg.content:
                             if isinstance(block, ToolResultBlock) and block.tool_use_id in tools:

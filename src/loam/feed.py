@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import contextmanager
 
 from .activity import (
+    HISTORY,
     Activity,
     Event,
     Kind,
@@ -20,7 +21,6 @@ from .activity import (
 from .adapter import ProgressStage
 from .storage import now
 
-HISTORY = 2000
 BACKLOG = 256
 STAGES: dict[ProgressStage, str] = {
     "submitting": "Submitting",
@@ -39,22 +39,15 @@ STAGES: dict[ProgressStage, str] = {
 class Feed:
     def __init__(self) -> None:
         self.items: dict[str, LiveItem] = {}
-        self.history: dict[int, Event] = {}
-        self.details: deque[int] = deque()
-        self.sequence = 0
+        self.history: deque[Event] = deque(maxlen=HISTORY)
+        self.gap = False
         self.handing_off = False
         self.next_step = 0.0
         self.flush_step: asyncio.TimerHandle | None = None
         self.readers: set[asyncio.Queue[Message]] = set()
 
-    @property
-    def gap(self) -> bool:
-        return self.sequence > HISTORY
-
     def snapshot(self) -> Snapshot:
-        return Snapshot(
-            items=list(self.items.values()), history=list(self.history.values()), gap=self.gap
-        )
+        return Snapshot(items=list(self.items.values()), history=list(self.history), gap=self.gap)
 
     async def messages(self) -> AsyncGenerator[Message]:
         queue: asyncio.Queue[Message] = asyncio.Queue(BACKLOG)
@@ -108,13 +101,9 @@ class Feed:
             kind=kind,
             label=label,
         )
-        self.sequence += 1
-        self.history[self.sequence] = entry
-        if level == "detail":
-            self.details.append(self.sequence)
-        if len(self.history) > HISTORY:
-            oldest = self.details.popleft() if self.details else next(iter(self.history))
-            del self.history[oldest]
+        if len(self.history) == HISTORY:
+            self.gap = True
+        self.history.append(entry)
         self.broadcast(entry)
 
     def start(

@@ -1,5 +1,6 @@
 """Contract 3. The process owns accepted work after the response."""
 
+import asyncio
 import json
 import os
 import tempfile
@@ -186,9 +187,8 @@ async def post(call: str, request: Request) -> Response:
             path = Path(envelope("activity", body)["project"])
             if not path.is_absolute():
                 raise error("project", "Provide an absolute directory")
-            root = path.resolve()
-            Reader(root)
-            return EventSourceResponse(events(engine.feeds[root]), send_timeout=3, ping=10)
+            reader = await asyncio.to_thread(Reader, path)
+            return EventSourceResponse(events(engine.feeds[reader.root]), send_timeout=3, ping=10)
         return JSONResponse(jsonable_encoder(await invoke(call, envelope(call, body))))
     except Refused as exc:
         return JSONResponse({"errors": exc.errors}, 422)

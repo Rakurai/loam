@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+HISTORY = 2000
+
 type Source = Literal["Loam", "Agents", "comfy-opt", "ComfyUI"]
 type Wait = Literal["model", "execution", "target", "samples"]
 type Kind = Literal["change", "run", "observation"]

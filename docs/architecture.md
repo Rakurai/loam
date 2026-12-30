@@ -18,11 +18,13 @@ Each project has a transient feed owned by the service event loop. Jobs supply
 the original acceptance time and record ID to every attached item. Slot waits
 are observed at acquisition. The [adapter](contracts/loam-adapter.md#6-execute-and-report)
 supplies display detail separately from queue accounting. Agent telemetry uses
-SDK boundaries and installed skill names. It excludes prompts, results and
+SDK boundaries and installed skill names. Only assigned built-ins and exact
+tools advertised by the SDK for configured MCP servers can appear by name. It excludes prompts, results and
 transcript text. Progress never writes evidence.
 
 [Contract 3](contracts/loam-service.md#live-project-activity) defines replacement
-and history. A reader joins at snapshot creation without yielding the loop.
+and history. The service opens the project manifest off the event loop.
+A reader joins at snapshot creation without yielding the loop.
 Each subscriber can queue 256 messages. Overflow closes its stream. SSE
 transport sends time out after three seconds, including keepalives sent every
 ten seconds. Shutdown has a four-second grace limit. Polling and Stop use
