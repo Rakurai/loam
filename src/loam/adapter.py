@@ -6,9 +6,12 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
+from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
 
+from .client import Refused
 from .models import Diagnostic, Method, Question, Subject
 
 type Object = dict[str, Any]
@@ -139,6 +142,16 @@ class ObserveReport(Protocol):
     ) -> None: ...
 
 
+@runtime_checkable
+class WorkflowEditor(Protocol):
+    """Optional read-only inspection of a workflow and its submitted samples."""
+
+    async def scalar_fields(
+        self, settings: Object, graph: Object, controls: Object
+    ) -> tuple[list[Object], str | None]: ...
+    def lock_controls(self, graph: Object, controls: Object, submitted: Object) -> Object: ...
+
+
 class Adapter(Protocol):
     def describe(self) -> Object: ...
     def equipment(self, settings: Object) -> list[Object]: ...
@@ -170,3 +183,13 @@ class Adapter(Protocol):
         subjects: list[Evidence],
         report: ObserveReport,
     ) -> None: ...
+
+
+@lru_cache
+def load(name: str) -> Adapter:
+    """Resolve the named installed adapter without starting the service."""
+    matches = list(entry_points(group="loam.adapters", name=name))
+    if len(matches) != 1:
+        raise Refused([{"field": "adapter", "message": f"Missing or ambiguous adapter {name}"}])
+    adapter: Adapter = matches[0].load()()
+    return adapter

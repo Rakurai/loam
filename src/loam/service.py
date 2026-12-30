@@ -6,7 +6,6 @@ import os
 import tempfile
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from functools import lru_cache
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any
@@ -19,7 +18,7 @@ from fastapi.responses import JSONResponse, Response
 from sse_starlette import EventSourceResponse, ServerSentEvent
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .adapter import Adapter, Object
+from .adapter import Object, load
 from .client import DEFAULT_URL, Refused
 from .diagnostics import fault
 from .engine import Engine
@@ -36,15 +35,6 @@ reviews = ReviewStore(Path(scratch.name))
 config = Path(os.getenv("LOAM_HOME", str(Path.home() / ".loam"))) / "config.json"
 settings = read_json(config) if config.exists() else {}
 engine = Engine(settings)
-
-
-@lru_cache
-def load(name: str) -> Adapter:
-    matches = list(entry_points(group="loam.adapters", name=name))
-    if len(matches) != 1:
-        raise error("adapter", f"Missing or ambiguous adapter {name}")
-    adapter: Adapter = matches[0].load()()
-    return adapter
 
 
 @app.get("/status")
