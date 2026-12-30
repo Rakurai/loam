@@ -30,8 +30,13 @@ from claude_agent_sdk import (
 from .adapter import AgentAssignment, Validation
 from .models import Change, Diagnostic, Record, Usage
 
-FILE_TOOLS = {"Read": "file_path", "Edit": "file_path", "Write": "file_path",
-              "Glob": "path", "Grep": "path"}
+FILE_TOOLS = {
+    "Read": "file_path",
+    "Edit": "file_path",
+    "Write": "file_path",
+    "Glob": "path",
+    "Grep": "path",
+}
 LOCAL_FAILURES = 2
 BUILDER_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -69,7 +74,11 @@ class Facility:
 
     @property
     def model(self) -> str:
-        return (os.environ.get("LOAM_FALLBACK_MODEL") or self._model) if self._fallback else self._model
+        return (
+            (os.environ.get("LOAM_FALLBACK_MODEL") or self._model)
+            if self._fallback
+            else self._model
+        )
 
     # -- public ------------------------------------------------------------
 
@@ -109,8 +118,11 @@ class Facility:
             v = await validate()
             return {"content": [{"type": "text", "text": _describe(v)}]}
 
-        vtool = tool("validate", "Validate the current candidate and controls files.",
-                     {"type": "object", "properties": {}})(check)
+        vtool = tool(
+            "validate",
+            "Validate the current candidate and controls files.",
+            {"type": "object", "properties": {}},
+        )(check)
         servers: dict[str, Any] = {"loam": create_sdk_mcp_server("loam", tools=[vtool])}
         extra, dirs, guidance = _equipment(equipment, edit=True)
         servers.update(extra)
@@ -121,8 +133,9 @@ class Facility:
                 "Validation or execution found defects in the candidate. Correct them in the "
                 "same files, keep controls consistent, then call validate and reply with a "
                 "concise summary.\n\n"
-                + "\n".join(f"- [{d.category}] {d.message} {json.dumps(d.details)}"
-                            for d in objections)
+                + "\n".join(
+                    f"- [{d.category}] {d.message} {json.dumps(d.details)}" for d in objections
+                )
             )
         else:
             sub = change.submission
@@ -131,16 +144,26 @@ class Facility:
                 f"Instruction:\n{sub.source.get('instruction', '')}",
                 f"Context:\n{sub.context}" if sub.context else "",
                 f"Candidate: {candidate}\nControls file (JSON, edit it as nodes change): {cfile}",
-                f"Requested controls:\n{json.dumps(sub.controls, indent=2)}" if sub.controls else "",
+                f"Requested controls:\n{json.dumps(sub.controls, indent=2)}"
+                if sub.controls
+                else "",
                 f"Current controls:\n{json.dumps(controls, indent=2)}",
                 *guidance,
-                ("Use the validate tool on your files before finishing. "
-                 "Return a concise summary of what you changed."),
+                (
+                    "Use the validate tool on your files before finishing. "
+                    "Return a concise summary of what you changed."
+                ),
             ]
             prompt = "\n\n".join(p for p in parts if p)
         out = await self._run(
-            key=key, role="builder", prompt=prompt, schema=BUILDER_SCHEMA,
-            allowed=[candidate, cfile], writable=[candidate, cfile], servers=servers, dirs=dirs,
+            key=key,
+            role="builder",
+            prompt=prompt,
+            schema=BUILDER_SCHEMA,
+            allowed=[candidate, cfile],
+            writable=[candidate, cfile],
+            servers=servers,
+            dirs=dirs,
         )
         _reload(cfile, controls)
         return str(out.get("summary", ""))
@@ -148,31 +171,50 @@ class Facility:
     # -- internals ---------------------------------------------------------
 
     async def _run(
-        self, *, key: str, role: str, prompt: str, schema: dict[str, Any], allowed: list[Path],
-        writable: list[Path], servers: dict[str, Any], dirs: list[Path],
+        self,
+        *,
+        key: str,
+        role: str,
+        prompt: str,
+        schema: dict[str, Any],
+        allowed: list[Path],
+        writable: list[Path],
+        servers: dict[str, Any],
+        dirs: list[Path],
     ) -> dict[str, Any]:
         started = time.monotonic()
         usage = Usage(role=role, model=self.model)
         try:
-            return await self._attempts(key, prompt, schema, allowed, writable, servers, dirs, usage)
+            return await self._attempts(
+                key, prompt, schema, allowed, writable, servers, dirs, usage
+            )
         finally:
             usage.elapsed_ms = (time.monotonic() - started) * 1000
             usage.model = self.model
             self.record.usage.append(usage)
 
     async def _attempts(
-        self, key: str, prompt: str, schema: dict[str, Any], allowed: list[Path],
-        writable: list[Path], servers: dict[str, Any], dirs: list[Path], usage: Usage,
+        self,
+        key: str,
+        prompt: str,
+        schema: dict[str, Any],
+        allowed: list[Path],
+        writable: list[Path],
+        servers: dict[str, Any],
+        dirs: list[Path],
+        usage: Usage,
     ) -> dict[str, Any]:
         while True:
             local = self._is_local()
             try:
                 if local and (secs := _seconds()):
                     async with asyncio.timeout(secs):
-                        return await self._once(key, prompt, schema, allowed, writable,
-                                                servers, dirs, usage, local)
-                return await self._once(key, prompt, schema, allowed, writable,
-                                        servers, dirs, usage, local)
+                        return await self._once(
+                            key, prompt, schema, allowed, writable, servers, dirs, usage, local
+                        )
+                return await self._once(
+                    key, prompt, schema, allowed, writable, servers, dirs, usage, local
+                )
             except (AgentStopped, AgentLimit):
                 raise
             except (AgentError, TimeoutError, Exception) as exc:
@@ -186,8 +228,15 @@ class Facility:
         return bool(os.environ.get("ANTHROPIC_BASE_URL")) and not self._fallback
 
     async def _once(
-        self, key: str, prompt: str, schema: dict[str, Any], allowed: list[Path],
-        writable: list[Path], servers: dict[str, Any], dirs: list[Path], usage: Usage,
+        self,
+        key: str,
+        prompt: str,
+        schema: dict[str, Any],
+        allowed: list[Path],
+        writable: list[Path],
+        servers: dict[str, Any],
+        dirs: list[Path],
+        usage: Usage,
         local: bool,
     ) -> dict[str, Any]:
         cap = self.limits.get("agent_turns")
@@ -197,10 +246,16 @@ class Facility:
         self._dir.mkdir(parents=True, exist_ok=True)
         env: dict[str, str] = {}
         if self._fallback:
-            env = {"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_BASE_URL": "", "CLAUDE_CODE_SIMPLE": ""}
+            env = {
+                "CLAUDE_CODE_USE_BEDROCK": "1",
+                "ANTHROPIC_BASE_URL": "",
+                "CLAUDE_CODE_SIMPLE": "",
+            }
         elif local:
-            env = {"CLAUDE_CODE_SIMPLE": "1",
-                   "ANTHROPIC_BASE_URL": os.environ.get("ANTHROPIC_BASE_URL", "")}
+            env = {
+                "CLAUDE_CODE_SIMPLE": "1",
+                "ANTHROPIC_BASE_URL": os.environ.get("ANTHROPIC_BASE_URL", ""),
+            }
         builtin = ["Read", "Glob", "Grep"] + (["Edit", "Write"] if writable else [])
         roots = [p.resolve() for p in allowed]
         write_roots = [p.resolve() for p in writable]
@@ -262,16 +317,27 @@ class Facility:
             raise AgentError(f"agent failed: {result.subtype}")
         return dict(result.structured_output)
 
-    def _save(self, key: str, usage: Usage, resumed: str | None, log: list[Any],
-              result: ResultMessage | None) -> None:
+    def _save(
+        self,
+        key: str,
+        usage: Usage,
+        resumed: str | None,
+        log: list[Any],
+        result: ResultMessage | None,
+    ) -> None:
         session = result.session_id if result else (resumed or uuid.uuid4().hex)
         name = f"{self.record.id}-{session}.jsonl"
         with (self._dir / name).open("a") as f:
             for m in log:
                 f.write(json.dumps(_plain(m), default=repr) + "\n")
-        entry = {"record": self.record.id, "role": usage.role, "session": session,
-                 "model": self.model, "file": name,
-                 "at": datetime.now(UTC).isoformat()}
+        entry = {
+            "record": self.record.id,
+            "role": usage.role,
+            "session": session,
+            "model": self.model,
+            "file": name,
+            "at": datetime.now(UTC).isoformat(),
+        }
         with (self._dir / "index.jsonl").open("a") as f:
             f.write(json.dumps(entry) + "\n")
 
@@ -280,15 +346,19 @@ class Facility:
 
 
 def _plain(obj: Any) -> Any:
-    data = (dataclasses.asdict(obj) if dataclasses.is_dataclass(obj) and not isinstance(obj, type)
-            else {"value": repr(obj)})
+    data = (
+        dataclasses.asdict(obj)
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type)
+        else {"value": repr(obj)}
+    )
     return {"type": type(obj).__name__, **data}
 
 
 def _account(usage: Usage, r: ResultMessage) -> None:
     u = r.usage or {}
-    ins = [u.get(k) for k in ("input_tokens", "cache_read_input_tokens",
-                              "cache_creation_input_tokens")]
+    ins = [
+        u.get(k) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    ]
     known = [i for i in ins if isinstance(i, int)]
     usage.input_tokens = sum(known) if known else None
     out = u.get("output_tokens")
@@ -323,9 +393,7 @@ def _describe(v: Validation) -> str:
     return "\n".join(lines)
 
 
-def _equipment(
-    entries: list[Any], edit: bool
-) -> tuple[dict[str, Any], list[Path], list[str]]:
+def _equipment(entries: list[Any], edit: bool) -> tuple[dict[str, Any], list[Path], list[str]]:
     """Split equipment into tool servers, skill directories and guidance text.
 
     Queueing entries are never exposed; editing entries only when ``edit``.

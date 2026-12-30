@@ -1,0 +1,123 @@
+"""Contract 3. The process owns accepted work after the response."""
+
+import os
+import tempfile
+from functools import lru_cache
+from importlib.metadata import entry_points
+from pathlib import Path
+from urllib.parse import urlparse
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .adapter import Adapter
+from .client import DEFAULT_URL, Refused
+from .engine import Engine
+from .models import Project
+from .reader import Reader, ReaderError
+from .review import ReviewStore, error
+from .storage import atomic, read_json, write
+
+app = FastAPI()
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+scratch = tempfile.TemporaryDirectory(prefix="loam-")
+reviews = ReviewStore(Path(scratch.name))
+config = Path(os.getenv("LOAM_HOME", str(Path.home() / ".loam"))) / "config.json"
+settings = read_json(config) if config.exists() else {}
+engine = Engine(settings)
+
+
+@lru_cache
+def load(name: str) -> Adapter:
+    matches = list(entry_points(group="loam.adapters", name=name))
+    if len(matches) != 1:
+        raise error("adapter", f"Missing or ambiguous adapter {name}")
+    return matches[0].load()()
+
+
+@app.get("/status")
+def status() -> dict:
+    adapters = []
+    for name in sorted({x.name for x in entry_points(group="loam.adapters")}):
+        try:
+            adapters.append({"name": name, "revision": load(name).describe()["revision"]})
+        except Exception as exc:  # noqa: BLE001 - keep failures scoped to the adapter or operation
+            adapters.append({"name": name, "error": str(exc)})
+    return {"ready": True, "adapters": adapters}
+
+
+async def invoke(call: str, d: dict):
+    if call == "describe":
+        return load(d["adapter"]).describe()
+    if call == "models":
+        return engine.models()
+    if call == "limits":
+        return engine.limits()
+    if call == "configure":
+        engine.configure(d)
+        atomic(config, settings)
+        return {"models": engine.models(), "limits": engine.limits()}
+    root = Path(d["project"])
+    if not root.is_absolute():
+        raise error("project", "Provide an absolute directory")
+    root = root.resolve()
+    if call in ("create", "update"):
+        if call == "create":
+            if (root / "project.json").exists():
+                raise error("project", "Already a project")
+            p = Project(name=d["name"], adapter=d["adapter"])
+        else:
+            p = Reader(root).project
+        if d.get("settings") is not None:
+            p.settings = d["settings"]
+        if d.get("defaults") is not None:
+            p.defaults = d["defaults"]
+        issues = load(p.adapter).check_request(call, d, p.settings)
+        if issues:
+            raise Refused(issues)
+        write(root, p)
+        return p
+    reader = Reader(root)
+    if call == "activity":
+        return engine.activity(root)
+    if call == "stop":
+        return engine.stop(root, d["id"])
+    if call == "discard":
+        return reviews.discard(root, d["handle"])
+    p = reader.project
+    a = load(p.adapter)
+    if call == "equipment":
+        return a.equipment(p.settings)
+    if call == "prepare":
+        parent = reader.change(d["parent"]) if d.get("parent") else None
+        if parent and not reader.eligible_basis(parent.id):
+            raise error("parent", "An ended change with an artifact is required")
+        return await reviews.prepare(root, a, p.settings, d["source"], parent)
+    if call == "editable_copy":
+        return await reviews.editable_copy(
+            root, a, p.settings, reader.change(d["change"]), Path(d["destination"]).resolve()
+        )
+    if call in {"change", "execute", "observe"}:
+        return engine.submit(reader, a, call, d["request"], reviews)
+    raise error("request", "Unknown call")
+
+
+@app.post("/{call}")
+async def post(call: str, request: Request):
+    origin = request.headers.get("origin")
+    if origin and urlparse(origin).hostname not in {"localhost", "127.0.0.1", "::1"}:
+        return JSONResponse({}, 403)
+    try:
+        return jsonable_encoder(await invoke(call, await request.json()))
+    except Refused as exc:
+        return JSONResponse({"errors": exc.errors}, 422)
+    except (OSError, ReaderError, ValueError, TypeError, KeyError) as exc:
+        return JSONResponse({"errors": [{"field": "request", "message": str(exc)}]}, 422)
+
+
+def main() -> None:
+    url = urlparse(os.getenv("LOAM_URL", DEFAULT_URL))
+    uvicorn.run(app, host="127.0.0.1", port=url.port or 8771, access_log=False)

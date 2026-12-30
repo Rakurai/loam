@@ -188,7 +188,11 @@ def _rubric(value: Any, field: str, errors: Errors) -> dict[str, Any]:
 
 
 def _question(q: dict[str, Any], at: str, errors: Errors) -> None:
-    scope, type_, method = q.get("scope", "sample"), q.get("type", "text"), q.get("method", "measure")
+    scope, type_, method = (
+        q.get("scope", "sample"),
+        q.get("type", "text"),
+        q.get("method", "measure"),
+    )
     if scope not in SCOPES:
         _err(errors, f"{at}.scope", f"must be one of {', '.join(SCOPES)}")
     if type_ not in TYPES:
@@ -234,7 +238,9 @@ def _question(q: dict[str, Any], at: str, errors: Errors) -> None:
             _err(errors, f"{at}.choices", "must not repeat a value")
 
 
-def _summary(s: dict[str, Any], at: str, questions: dict[str, dict[str, Any]], errors: Errors) -> None:
+def _summary(
+    s: dict[str, Any], at: str, questions: dict[str, dict[str, Any]], errors: Errors
+) -> None:
     op = s.get("operation")
     if op not in OPERATIONS:
         _err(errors, f"{at}.operation", f"must be one of {', '.join(OPERATIONS)}")
@@ -269,7 +275,11 @@ def _summary(s: dict[str, Any], at: str, questions: dict[str, dict[str, Any]], e
     elif not _value_ok(pval, qtype):
         _err(errors, f"{at}.predicate.value", f"must be a {qtype} value")
     if pop not in ("eq", "ne") and not numeric:
-        _err(errors, f"{at}.predicate.op", f"ordering comparison requires a number question, not {qtype}")
+        _err(
+            errors,
+            f"{at}.predicate.op",
+            f"ordering comparison requires a number question, not {qtype}",
+        )
 
 
 def _has_judge(rubric: dict[str, Any]) -> bool:

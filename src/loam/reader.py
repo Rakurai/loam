@@ -389,7 +389,9 @@ class Reader:
         intended = list(dict.fromkeys(subjects))
         for s in intended:
             if s.kind != qdef.scope:
-                raise ReaderError("invalid_record", f"subject {s.kind} outside scope {qdef.scope}", id=s.id)
+                raise ReaderError(
+                    "invalid_record", f"subject {s.kind} outside scope {qdef.scope}", id=s.id
+                )
         answer_ids = list(dict.fromkeys(answers))
         by_subject: dict[Subject, Answer] = {}
         for aid in answer_ids:
