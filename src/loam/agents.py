@@ -297,7 +297,6 @@ class Facility:
             raise AgentStopped("stopped")
         if result is None:
             raise AgentError("no result from agent")
-        self._sessions[key] = result.session_id
         self._turns[key] = used + (result.num_turns or 0)
         if result.subtype == "error_max_turns":
             raise AgentLimit(f"agent turn allowance of {cap} reached")
@@ -305,6 +304,7 @@ class Facility:
             raise AgentInfrastructure("Agent could not complete execution")
         if result.is_error or not isinstance(result.structured_output, dict):
             raise AgentError(f"agent failed: {result.subtype}")
+        self._sessions[key] = result.session_id
         return dict(result.structured_output)
 
     def _save(

@@ -36,7 +36,8 @@ Each work call receives `Context` in addition to the arguments above. `?` indica
 
 ~~~text
 Context = {settings: Object, read_paths: [Path], write_paths: [Path],
-           limits: Object, deadline: Time?, stop: StopSignal, agents: AgentFacility?}
+           limits: Object, deadline: Time?, stop: StopSignal, agents: AgentFacility?,
+           instruction: string?}
 Basis = {artifact: Path, controls: Object}
 Prepared = {artifact: Path?, inputs: Bindings, controls: Object,
             companions: [{role: string, path: Path}],
@@ -112,7 +113,7 @@ Loam establishes a private working copy of the parent or a fresh destination. Re
 
 Loam keeps the final diff against the actual parent and any useful failed edit. Apply the [construction outcome table](loam-project-and-inspection.md#which-outcome-belongs-where) to the retained candidate.
 
-Validation fails only on an established artifact defect. Perform all available checks. Defer blocked checks and list them in the change diagnostic details. Classify the underlying cause even if an upstream validator returns `valid: false`. A required missing model, node or image is a `dependency`. An unreachable ComfyUI instance is `infrastructure`. Neither alone establishes a defect. A builder’s free choice of an unavailable model remains a correctable defect.
+Validation fails only on an established artifact defect. Perform all available checks. Defer blocked checks and list them in the change diagnostic details. Classify the underlying cause even if an upstream validator returns `valid: false`. A required missing model, node or image is a `dependency`. An unreachable ComfyUI instance is `infrastructure`. Neither alone establishes a defect. For delegated validation, `Context.instruction` carries the original instruction so a specifically required missing model stays a dependency. A builder’s free choice of an unavailable model remains a correctable defect. Keep dependency diagnostics even alongside a defect, and send only the defects for correction.
 
 With an artifact and no known defect, complete construction and preserve the diagnostic. If the same blocker prevents requested execution, record a failed run and let the change point to its diagnostic, including deferred checks. The operator can Execute that change after restoring the resource. If the builder could not produce an artifact at all, construction fails without a run.
 

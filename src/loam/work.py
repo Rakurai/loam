@@ -189,8 +189,13 @@ class Work(Job):
             objections = [x for x in result.diagnostics if x.category == "candidate"]
             if objections:
                 if repair and submissions < 3:
+                    c.diagnostics.extend(
+                        d
+                        for d in result.diagnostics
+                        if d.category != "candidate" and d not in c.diagnostics
+                    )
                     continue
-                c.diagnostics.extend(result.diagnostics)
+                c.diagnostics.extend(d for d in result.diagnostics if d not in c.diagnostics)
                 self.finish(c, "failed")
                 return
             submissions = 0
@@ -215,7 +220,7 @@ class Work(Job):
                 )
         spec = c.submission.execution
         if not spec:
-            c.diagnostics.extend(result.diagnostics)
+            c.diagnostics.extend(d for d in result.diagnostics if d not in c.diagnostics)
             self.finish(c, "completed")
             return []
         run = m.Run(
@@ -278,7 +283,7 @@ class Work(Job):
                 run.diagnostics.extend(blockers)
             else:
                 if blockers:
-                    c.diagnostics.extend(blockers)
+                    c.diagnostics.extend(d for d in blockers if d not in c.diagnostics)
                 try:
                     res = await self.adapter.execute(ctx, spec, report)
                     run.limitation = res.limitation
@@ -314,6 +319,13 @@ class Work(Job):
             stopped = ctx.stop.is_set() and not self.expired
             if report.provisional:
                 if repair and defects and not stopped and not self.expired:
+                    c.diagnostics.extend(
+                        d
+                        for d in run.diagnostics
+                        if isinstance(d, m.Diagnostic)
+                        and d.category != "candidate"
+                        and d not in c.diagnostics
+                    )
                     target = (
                         path.parents[1] / "attempts" / str(len(c.corrections) + 1) / "execution"
                     )

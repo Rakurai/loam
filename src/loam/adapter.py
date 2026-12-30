@@ -43,6 +43,7 @@ class Context:
     agents: AgentFacility | None = None
     queued: Callable[[bool], None] = lambda _: None
     source_kind: str = ""
+    instruction: str = ""
     requested_controls: Object = field(default_factory=dict)
     inputs: Bindings = field(default_factory=dict)
 

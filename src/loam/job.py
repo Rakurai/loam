@@ -160,6 +160,8 @@ class Job:
         )
         if isinstance(self.primary, m.Change):
             ctx.source_kind = self.primary.submission.kind
+            if ctx.source_kind == "instruction":
+                ctx.instruction = self.primary.submission.source["instruction"]
             ctx.requested_controls = self.primary.submission.controls
         return ctx
 

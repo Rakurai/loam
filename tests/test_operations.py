@@ -207,3 +207,87 @@ async def test_stop_keeps_usage_from_the_last_agent_result(project, monkeypatch)
     assert change.outcome == "stopped"
     [usage] = change.usage
     assert (usage.input_tokens, usage.output_tokens) == (3, 1)
+
+
+@pytest.mark.asyncio
+async def test_failed_builder_attempt_restores_absent_candidate_before_retry(project, monkeypatch):
+    attempts = []
+
+    class Timeout(Builder):
+        async def query(self, prompt):
+            attempts.append((self.options.cwd / "workflow.json").exists())
+            await super().query(prompt)
+            if len(attempts) == 1:
+                raise TimeoutError
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Timeout)
+    monkeypatch.setenv("LOAM_FALLBACK_MODEL", "unused")
+    _, reader, _ = project
+    cid, task = start(project, Adapter())
+    await task
+    assert attempts == [False, False]
+    change = reader.change(cid)
+    assert change.outcome == "completed" and not change.corrections
+    assert len(change.usage) == 2
+
+
+@pytest.mark.asyncio
+async def test_judge_gets_ordered_images_and_questions_without_tools(project, monkeypatch):
+    from loam.adapter import AgentAssignment
+    from loam.models import Adapter as Identity
+    from loam.models import Observation
+    from loam.storage import now
+
+    messages = []
+
+    class Judge(Builder):
+        async def query(self, prompt):
+            assert not self.options.tools and not self.options.mcp_servers
+            assert self.options.system_prompt == "Judge visually"
+            async for msg in prompt:
+                messages.extend(msg["message"]["content"])
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Judge)
+    _, reader, _ = project
+    one, two = reader.root / "target.png", reader.root / "ref.jpg"
+    one.write_bytes(b"one")
+    two.write_bytes(b"two")
+    observation = Observation(id="o1", adapter=Identity(name="example"), accepted_at=now())
+    facility = agents.Facility(reader.root, observation, "judge", {}, asyncio.Event())
+    await facility.commission(
+        AgentAssignment(
+            "judge",
+            "Compare",
+            [],
+            [],
+            {},
+            system_prompt="Judge visually",
+            images=[("Target", one), ("Reference", two)],
+        )
+    )
+    assert [m.get("text") for m in messages] == ["Target", None, "Reference", None, "Compare"]
+    assert [m["source"]["data"] for m in messages if m["type"] == "image"] == ["b25l", "dHdv"]
+
+
+@pytest.mark.asyncio
+async def test_missing_dependency_is_retained_and_not_sent_for_correction(project, monkeypatch):
+    class Mixed(Adapter):
+        async def validate(self, ctx, candidate, basis, controls):
+            assert ctx.instruction == "build"
+            diagnostics = [Diagnostic(category="dependency", message="required file missing")]
+            if json.loads(candidate.read_text())["size"] == 377:
+                diagnostics.append(Diagnostic(category="candidate", message="unsupported size"))
+            return Validation(diagnostics=diagnostics)
+
+    class Correction(Builder):
+        async def query(self, prompt):
+            assert "required file missing" not in prompt
+            await super().query(prompt)
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Correction)
+    _, reader, _ = project
+    cid, task = start(project, Mixed())
+    await task
+    change = reader.change(cid)
+    assert change.outcome == "completed" and len(change.corrections) == 1
+    assert [d.category for d in change.diagnostics] == ["dependency"]
