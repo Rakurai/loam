@@ -85,6 +85,13 @@ A `skill` value names a local SDK plugin directory with `skills/<name>/SKILL.md`
 
 Consumers select entries directly. Studio can choose read-only node discovery, the builder can use editing guidance, and Optimus can use advice on sources of variation. No consumer needs another consumer’s installation or a mapping of roles to equipment. Live discovery of installed models and node definitions uses the configured project and explains missing access. Static declarations do not promise a particular resource is installed.
 
+### Optional workflow inspection
+
+Local callers use `loam.adapter.load(name)` for the same installed adapter discovery as the service. Check `isinstance(adapter, WorkflowEditor)` from that module before offering these read-only calls. Neither call writes a draft or commissions work.
+
+- `await scalar_fields(settings, graph, controls)` returns a list of reliable scalar fields and an optional explanation of missing information. Use installed node definitions and the artifact's bindings. Each field names `node`, `class_type`, `field`, JSON Pointer `path`, current `value`, `type` (integer, number, text or boolean), nullable `min` and `max`, and string `choices`. Exact edits still undergo normal mechanical validation.
+- `lock_controls(graph, controls, submitted)` takes the graph submitted for the selected sample, the workflow's effective controls and the sample's recorded `submitted` object. Return complete controls fixing each stochastic source to its submitted value. Preserve frozen constraints and integer precision. Raise `ValueError` on insufficient or inconsistent evidence. Callers resolve effective data inputs separately, applying the run's overrides to the change's inputs.
+
 ### Authoring catalog
 
 `describe().methods` is a list of declarations. Each has a stable `name`, concise `description`, `scope`, required `evidence` description, `parameters` and `outputs`. Parameters are objects with a name, type (text, number, integer, boolean, choices or reference), required flag and optional default. Choices are distinct nonempty strings. A reference identifies a file. Outputs are [Question](loam-project-and-inspection.md#5-observations-and-summaries) templates. Their IDs name outputs within the method. Include type, scope, units and any bounds.
