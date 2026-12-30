@@ -165,7 +165,7 @@ class BuilderPrompt:
                     self._controls.update(self._operator)
             except (OSError, ValueError, TypeError, KeyError):
                 return {
-                    "isError": True,
+                    "is_error": True,
                     "content": [
                         {"type": "text", "text": f"Cannot start from {name}. Check the source."}
                     ],

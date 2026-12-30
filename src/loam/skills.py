@@ -34,7 +34,7 @@ def skill_tools(plugins: list[Path]) -> list[SdkMcpTool[Any]]:
     async def load_skill(args: dict[str, Any]) -> dict[str, Any]:
         content = skills.get(args["name"])
         return {
-            "isError": content is None,
+            "is_error": content is None,
             "content": [{"type": "text", "text": content or "Choose a listed skill."}],
         }
 
