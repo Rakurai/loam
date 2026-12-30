@@ -1,16 +1,18 @@
 # Loam · Project operations
 
-**Agreed PRD · New product and repository**
+**Product requirements**
 
 An operator or an automated caller can construct an executable artifact, run it and examine the evidence later. The same work has the same meaning regardless of who requested it. A project remains useful without an optimizer and readable without a running service.
 
-Loam comprises a persistent local service for project operations and a shared reader for project facts. A domain adapter supplies the expertise for a particular kind of artifact. The first domain is ComfyUI image generation. A program reporting test outcomes and duration should fit the same model.
+Loam comprises a persistent local service for project operations and a shared reader for project facts. A domain adapter supplies the expertise for a particular kind of artifact. The [worked projects](contracts/examples/README.md) illustrate the same evidence model for ComfyUI image generation and a program reporting test outcomes and duration.
 
 ## Requirements
 
 **L1 · Start and inspect.** Serve local callers only. Loam owns project defaults, adapter configuration, and the model settings, credentials and limits for agents it commissions. Discover available domains and supported inputs, settings, questions, limits and defaults. Start empty or retain an independent copy of an existing artifact without inference or execution. An imported artifact becomes a root change with no run. For directory imports the adapter specifies which files belong. Opening a project must preserve existing work. Explain invalid requests at the affected field before accepting work. Never depend on an implicit active project.
 
 **L2 · Construct.** A change may start from scratch or from one named parent, with optional references. A caller can delegate an instruction, specify exact edits or supply a complete candidate. Keep the accepted request, reviewed candidate, input references, original rubric and relevant controls stable during work. Operators keep external files stable at recorded paths. Loam does not detect replacement. Never write into a parent, reference, external input or editable workspace. Retain the original submission for inspection and reuse even on failure. Keep the actual difference from the basis and an available summary. The submitted summary cannot substitute for the actual difference.
+
+A caller can request an independent editable copy. Review captures the selected source and any reference image against the chosen basis. Later workspace changes must leave the reviewed material intact. Publication can run the captured workflow afresh. A preview remains an unscored reference.
 
 Only Loam records construction relationships. Each parent or reference points to existing work. Multiple children can share a parent. Any ended change retaining an artifact can supply a parent or workspace, including a failed or stopped change. An attempt without an artifact cannot. Retained artifacts, their lineage, sampling policy and original rubric are immutable through supported operations. Submitting a revised request against the same parent creates a distinct change and preserves the earlier attempt. A completed change can acquire further runs and observations. A project has no shared current change, branch reservation or experimental ranking.
 
@@ -49,6 +51,10 @@ Surface observed agent assignments, requests, skill and tool activity, correctio
 - With one builder slot and two changes, show only the assigned builder as working. The other is waiting for capacity. A correction stays under the original request.
 - Observe scoring continuing after a run ends while a later Execute on the same change proceeds. Show two independent operations. Disconnect a reader and confirm both continue.
 
-## Scope transfer
+## Ownership
 
-Loam takes general project work, evidence and operation limits from [Optimus O1–O15, M1–M2, G1–G3, F1–F3, C1–C5 and N1–N4](../../optimus/docs/history/mvp-PRD.md). Domain equipment remains with adapters. Experimental plans, branch-like navigation, publication dialogs, objective assessment and general sequence orchestration are outside Loam.
+Loam records lineage and evidence. Adapters interpret artifacts and submitted settings. Callers own branch organization, workspace retirement, criteria inheritance, exploration decisions and presentation. A caller can restrict additional scoring to a leaf while Loam supports observations across changes.
+
+- [Contract 1 · Project records and offline inspection](contracts/loam-project-and-inspection.md)
+- [Contract 2 · Adapter capabilities](contracts/loam-adapter.md)
+- [Contract 3 · Local service](contracts/loam-service.md)

@@ -2,9 +2,9 @@
 
 **Contract 3 · Agreed**
 
-Trellis and Optimus use one local FastAPI service to commission work. Either can disconnect immediately after acceptance. A project directory and a record ID are enough to follow the result from another process.
+Trellis and Optimus use one local service to commission work. Either can disconnect immediately after acceptance. A project directory and a record ID are enough to follow the result from another process.
 
-The [project and inspection contract](loam-project-and-inspection.md) defines durable evidence and the offline reader. The [adapter contract](loam-adapter.md) defines domain work. This contract connects those two for [Loam L1–L8](../PRD.md), [Trellis T1–T8](../../../trellis/docs/PRD.md), [Optimus O1–O5](../../../optimus/docs/PRD.md) and [comfy-opt C1–C6](../../../comfy-opt/docs/PRD.md). Call names below describe the interface. Repository owners choose HTTP routes and Python models during implementation.
+The [project and inspection contract](loam-project-and-inspection.md) defines durable evidence and the offline reader. The [adapter contract](loam-adapter.md) defines domain work. This contract connects those two for [Loam L1–L8](../PRD.md), [Trellis T1–T8](../../../trellis/docs/PRD.md), [Optimus O1–O5](../../../optimus/docs/PRD.md) and [comfy-opt C1–C6](../../../comfy-opt/docs/PRD.md). The service accepts each call as a JSON `POST /<call>` on loopback, with `GET /status` for `status` and `POST /activity/stream` for the stream below.
 
 ## 1. Lifetime and scope
 
@@ -27,8 +27,8 @@ Return at least one error on refusal. Name the affected request field with dotte
 
 | Call | Result and effect |
 | --- | --- |
-| `status()` | Service readiness and installed adapter names and revisions. |
-| `models()`, `limits()` | Available Loam model choices, effective selections, applicable capacity, time and usage limits, defaults and allowed overrides. Omit secrets. |
+| `status()` | Service readiness and installed adapter names with a revision or discovery error for each. |
+| `models()`, `limits()` | Effective builder and judge model selections, plus capacity and request limits, defaults and ceilings. These calls do not probe model availability. Omit secrets. |
 | `configure(models?, limits?)` | Update only the supplied machine-setting keys, preserving omitted models, defaults and capacity keys. Return the effective public configuration. Keep credential values private. |
 | `create(project, name, adapter, settings, defaults)` | Create an empty project and return its manifest. Refuse to overwrite an existing project. |
 | `update(project, settings?, defaults?)` | Validate and replace the supplied sections of the manifest. Preserve omitted sections, domain and history. Return the updated manifest. |
@@ -59,7 +59,7 @@ Prepare accepts a `PrepareSource`. A `path` identifies a local file or directory
 
 The handle binds the capture to its project and basis. The caller can resolve control choices and edit the summary, inputs, rubric and execution request before approval. If an edit changes executable content or the basis, prepare and review the new result. Approval uses the captured executable and companions, including any `reference_image`. Never reread the canvas or convert the source again. A reference image survives workspace removal and is excluded from scoring.
 
-A refused Change leaves its handle usable. Acceptance takes ownership of the capture and consumes the handle, including while queued. Discard releases only an unused handle. There is no timer. Clear leftover preparations on service startup. Trellis keeps typed choices in its draft and requests a fresh review after handle loss. A consumed handle is never required to reconstruct Retry.
+A refused Change leaves its handle usable. Acceptance takes ownership of the capture and consumes the handle, including while queued. Discard releases only an unused handle. There is no timer. Clear leftover preparations on service startup. Handles from an earlier process are invalid after a restart. Trellis keeps typed choices in its draft and requests a fresh review after handle loss. A consumed handle is never required to reconstruct Retry.
 
 ## 4. Commissioning work
 
@@ -149,11 +149,11 @@ Loam defines these request keys in `limits`. The `limits()` call publishes defau
 | `correction_rounds` | Nonnegative integer for delegated Change. Zero allows only the initial candidate. |
 | `agent_turns` | Positive integer ceiling per commissioned conversation, including resumed turns. |
 
-Adapters declare additional keys under `limits.adapter` through `describe`. Capacity settings `executions_per_project` and `agents_per_model` or `agents_per_endpoint` are positive concurrency ceilings configured separately from request allowances. Each applicable ceiling must have room before dispatch.
+Adapters declare additional keys under `limits.adapter` through `describe`. The service publishes `executions_per_project` and `agents_per_model` as positive concurrency ceilings configured separately from request allowances. Each applicable ceiling must have room before dispatch.
 
 Serialize executions of the same change, including its construction run. Assign the next draw number when the waiting run starts, using the latest retained sequence. A completed change can immediately supply a parent while its run continues. Other changes and existing evidence stay available.
 
-Limit concurrent execution assignments per project, defaulting to one. The same limit covers program benchmarks and ComfyUI renders. Bound agent assignments by configured model or endpoint across projects. Waiting for a resource uses no slot for that resource. Release agent capacity during rendering and execution capacity during builder correction or scoring.
+Limit concurrent execution assignments per project, defaulting to one. The same limit covers program benchmarks and ComfyUI renders. Bound agent assignments across projects by the configured model or endpoint. This service uses model identity. Waiting for a resource uses no slot for that resource. Release agent capacity during rendering and execution capacity during builder correction or scoring.
 
 Start a work allowance when its assignment begins. Exclude Loam queue time, including waits between assignments. Exclude identifiable waits in the target’s own queue. If the adapter cannot distinguish target waiting from execution, count elapsed time after dispatch. Apply this accounting to Contract 2 deadlines. A queued activity spends no time of its own. A shared request allowance can still expire while another part of that request is working. Record wall-clock timestamps as observed. A caller’s separate exploration budget remains its own responsibility.
 

@@ -32,7 +32,7 @@ observations/<observation>.json
 
 Only populated locations need exist. Loam writes the public records. One record per change is authoritative for construction edges. Children and indexes are derived. No operation on a run or observation rewrites an ended change. Clients use the shared reader for interpretation and may open the artifact and output paths it returns. They do not enumerate private directories to reconstruct facts.
 
-The layout documents ordinary portable files. The reader and writer ship together. No support for mismatched formats, migrations or a separate public database is assumed. A service can index the same records in memory.
+Use matching reader and writer versions. The portable files are authoritative. The contract provides no migration across record formats.
 
 ### Representation
 
@@ -154,7 +154,7 @@ Output = {id: ID, sample: ID, path: string, media_type: string}
 
 A change has at most one construction run. Discover runs by their change, including subsequent executions. Sample numbers label draws within the change and do not replace IDs. Start at one and continue after the highest recorded number on subsequent runs. A failure before any sample is allocated consumes no number. A run can end before every requested draw is attempted. A failed sample has a cause. An unfinished sample is not counted as completed. The adapter defines usable completion. A program may complete with facts alone. An image sample requires a usable output. Files can survive even on failed samples.
 
-Keep reported submissions that have no realization under `Run.settings.unrealized_submissions`, keyed by draw number. A cached repeat produces no sample or scored output. Every sent sample, including a failed one, has `submitted` evidence identifying the executable and actual settings for that draw. Reserve `{}` for an unsent draw. Reference the artifact directly when unchanged. Keep a converted graph under the run’s `submitted/` directory. A shared graph plus per-draw overrides suffices if it reconstructs the submission, including seeds and output routing. There is no audit of the external system's internals. A domain can report a limitation such as only one realization from a fixed workflow.
+Keep reported submissions that have no realization under `Run.settings.unrealized_submissions`, keyed by draw number. A cached repeat produces no sample or scored output. Every sent sample, including a failed one, has `submitted` evidence identifying the executable and actual settings for that draw. Reserve `{}` for an unsent draw. Reference the artifact directly when unchanged. Keep a converted graph under the run’s `submitted/` directory. A `submitted.file` names a file in that run’s submitted directory. Use `Reader.submitted_file(sample_id)` to locate it. A shared graph plus per-draw overrides suffices if it reconstructs the submission, including seeds and output routing. There is no audit of the external system's internals. A domain can report a limitation such as only one realization from a fixed workflow.
 
 Return separate counts for requested draws, completed samples and recorded output files. Count neither a retry of an observation nor a cached repeat without a new realization as another sample. Output paths are unique within the run and live under its own outputs directory. Each output belongs to exactly one sample in that run.
 
@@ -219,7 +219,7 @@ No aggregation writes a record. A caller preserving a conclusion keeps its own s
 
 ## 6. Reader guarantees
 
-These are logical calls for a shared library. Names illustrate the contract without prescribing a programming language, transport or query engine. All calls except Open operate within its project context. They are read-only, including when files are missing.
+The table describes the shared reader. The [Python API](../../README.md#reader-api) lists method names and return types. All calls except Open operate within its project context. They are read-only, including when files are missing.
 
 | Call | Result |
 | --- | --- |

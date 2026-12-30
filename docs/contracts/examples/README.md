@@ -8,7 +8,7 @@ Open [comfy](comfy/project.json) and [program](program/project.json) as separate
 | --- | --- |
 | Roots | [C](comfy/changes/C/change.json) is an imported 8-pixel-wide workflow with no run. |
 | Children of C | E, D in newest-first order. Both have C as parent. |
-| Submission for [D](comfy/changes/D/change.json) | Exact width 12 against C. A fresh instruction defaults to C. Explicit Fix uses D. The [candidate failure](comfy/changes/D/runs/rD/run.json) remains visible. |
+| Submission for [D](comfy/changes/D/change.json) | Exact width 12 against C. C remains its parent. D retains an artifact and is eligible as a basis for repair. The [candidate failure](comfy/changes/D/runs/rD/run.json) remains visible. |
 | Lineage of [E](comfy/changes/E/change.json) | E → C. E is an edited retry at width 16. Its diff starts at 8, never 12. |
 | Runs of E | [r2](comfy/changes/E/runs/r2/run.json) and [rE](comfy/changes/E/runs/rE/run.json). Infrastructure blocked rE before a sample started. E completed. Executing it later needed no new change. |
 | Files of r2 | One requested, one completed sample s2, one recorded [output f2](comfy/changes/E/runs/r2/outputs/card_00001_.png). Its graph matches E. |
@@ -20,6 +20,8 @@ For a file-presence check, use a disposable copy. Move f2 outside the run direct
 ## ComfyUI · Delegation and seeded draws
 
 [F](comfy/changes/F/change.json) follows E → C. The builder corrected an invalid output slot during validation. The correction shows that single edit. The final diff covers everything added to E. Builder output token count is unknown. The [layout](comfy/changes/F/companions/layout.json) belongs to the change.
+
+This example uses an explicit project-relative `submitted.graph` and per-draw overrides. For a recorded `submitted.file` instead, use [SubmittedFile](../loam-project-and-inspection.md#6-reader-guarantees).
 
 Apply each [rF](comfy/changes/F/runs/rF/run.json) override by JSON Pointer to a fresh copy of [F’s graph](comfy/changes/F/artifact/workflow.json). Compare with the PNG prompt metadata where present. The [controls](comfy/changes/F/controls.json) keep node 3 at 7 while node 4 advances.
 
