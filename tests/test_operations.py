@@ -33,7 +33,7 @@ class Adapter:
             }
         ]
 
-    async def apply_edits(self, ctx, candidate, edits, controls, changes):
+    async def apply_edits(self, ctx, candidate, edits, controls, changes, basis=None):
         data = json.loads(candidate.read_text())
         data["size"] = edits[0]["value"]
         candidate.write_text(json.dumps(data))
@@ -331,3 +331,56 @@ async def test_reasoning_settings_are_optional_and_role_specific(project, monkey
         ({"type": "enabled", "budget_tokens": 2048}, "high"),
         ({"type": "disabled"}, "low"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
+    project, monkeypatch
+):
+    _, reader, _ = project
+    parent, task = start(project, Adapter(), controls={"original": True})
+    await task
+    ref, task = start(project, Adapter(), controls={"donor": True})
+    await task
+    donor = reader.change(ref)
+    donor.summary = "Red kite"
+    write(reader.root, donor)
+    (reader.root / donor.artifact).write_text('{"size":128,"color":"red"}')
+    image = reader.root / "photo.png"
+    image.write_bytes(b"photo")
+    schema = {
+        "type": "object",
+        "properties": {"policy": {"type": "string"}},
+        "additionalProperties": False,
+    }
+
+    class ReadReference(Builder):
+        async def query(self, prompt):
+            assert self.options.output_format["schema"]["properties"]["controls"] == schema
+            [message] = [msg async for msg in prompt]
+            label, content, task = message["message"]["content"]
+            assert "photo.png" in label["text"] and content["source"]["data"] == "cGhvdG8="
+            assert "ref1: Red kite" in task["text"] and ref not in task["text"]
+            read = self.options.mcp_servers["loam"]["read_reference"]
+            response = await read.handler({"name": "ref1"})
+            assert json.loads(response["content"][0]["text"])["color"] == "red"
+
+    class Edit(Adapter):
+        def equipment(self, settings):
+            return [{"effect": "edit", "controls_schema": schema}]
+
+        async def apply_edits(self, ctx, candidate, edits, controls, changes, basis):
+            assert candidate.read_text() == basis.artifact.read_text()
+            assert controls == basis.controls and controls["original"]
+            return controls, []
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", ReadReference)
+    cid, task = start(
+        project,
+        Edit(),
+        parent=parent,
+        references=[ref],
+        inputs={"photo.png": {"location": "project", "path": "photo.png"}},
+    )
+    await task
+    assert reader.change(cid).outcome == "completed"

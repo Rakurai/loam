@@ -131,6 +131,7 @@ class Adapter(Protocol):
         edits: list[Object],
         controls: Object,
         changes: Object | None = None,
+        basis: Basis | None = None,
     ) -> tuple[Object, list[Diagnostic]]: ...
     async def validate(
         self, ctx: Context, candidate: Path, basis: Basis | None, controls: Object

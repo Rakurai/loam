@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
+import mimetypes
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
-from .models import Change, Diagnostic
+from .models import Change, Diagnostic, Inputs
 from .reader import Reader
 from .skills import skill_tools
-from .storage import read_json
+from .storage import bindings, read_json
 
 LARGE = 24_000
 SYSTEM_PROMPT = """\
@@ -45,7 +47,7 @@ BUILDER_SCHEMA: dict[str, Any] = {
         },
         "controls": {
             "type": "object",
-            "description": "Control entries to change, in the same shape as Controls",
+            "description": "Only changed control entries",
         },
         "summary": {"type": "string"},
     },
@@ -71,6 +73,7 @@ class BuilderPrompt:
         plugins: list[Path] = []
         new_workflow = ""
         servers: dict[str, Any] = {}
+        self.schema = deepcopy(BUILDER_SCHEMA)
         for entry in equipment:
             fields = {
                 **entry,
@@ -78,6 +81,8 @@ class BuilderPrompt:
             }
             effect = fields.get("effect")
             if effect == "edit":
+                if "controls_schema" in fields:
+                    self.schema["properties"]["controls"] = fields["controls_schema"]
                 if isinstance(fields.get("guidance"), str):
                     guidance.append(fields["guidance"])
                 if isinstance(fields.get("skill"), str):
@@ -90,11 +95,18 @@ class BuilderPrompt:
                 servers[str(fields["name"])] = fields["server"]
 
         is_new = not candidate.exists()
-        self._references = {f"ref{i}": cid for i, cid in enumerate(change.references, 1)}
+        self._references: dict[str, Change] = {}
+        if change.references:
+            reader = Reader(root)
+            self._references = {
+                f"ref{i}": reader.change(cid) for i, cid in enumerate(change.references, 1)
+            }
         names = [*(self._templates if is_new else ()), *self._references]
         tools = skill_tools(plugins)
         if names:
             tools.append(self._start_from_tool(names))
+        if self._references:
+            tools.append(self._read_reference_tool())
         if tools:
             servers["loam"] = create_sdk_mcp_server("loam", tools=tools)
 
@@ -104,6 +116,9 @@ class BuilderPrompt:
         large = len(text) > LARGE
         self.servers: dict[str, Any] = servers
         self.allowed: list[Path] = [self._candidate] if large else []
+        self.images: list[tuple[str, Path]] = (
+            [] if objections else _images(self._root, change.submission.inputs)
+        )
         self.system_prompt: str = "\n\n".join([SYSTEM_PROMPT, *guidance])
         self.prompt: str = (
             _correction(objections)
@@ -127,7 +142,7 @@ class BuilderPrompt:
             f"Instruction: {sub.source.get('instruction', '')}",
             f"Context: {sub.context}",
             f"Images: {', '.join(sub.inputs)}",
-            f"References: {', '.join(self._references)}",
+            f"References: {'; '.join(self._describe(r) for r in self._references)}",
             "",
             f"Controls: {json.dumps(self._controls, separators=(',', ':'))}"
             if self._controls
@@ -152,11 +167,11 @@ class BuilderPrompt:
             name = args["name"]
             try:
                 if name in self._references:
-                    source = Reader(self._root).change(self._references[name])
-                    if not source.artifact or not source.controls:
-                        raise ValueError("no retained artifact")
-                    text = (self._root / source.artifact).read_text()
-                    effective = read_json(self._root / source.controls)
+                    text = self._reference(name)
+                    path = self._references[name].controls
+                    if not path:
+                        raise ValueError("no retained controls")
+                    effective = read_json(self._root / path)
                     self._controls.clear()
                     self._controls.update({**effective, **self._operator})
                 else:
@@ -164,16 +179,59 @@ class BuilderPrompt:
                     self._controls.clear()
                     self._controls.update(self._operator)
             except (OSError, ValueError, TypeError, KeyError):
-                return {
-                    "is_error": True,
-                    "content": [
-                        {"type": "text", "text": f"Cannot start from {name}. Check the source."}
-                    ],
-                }
+                return _failure(f"Cannot start from {name}. Check the source.")
             self._candidate.write_text(text)
             return {"content": [{"type": "text", "text": _compact(text)}]}
 
         return start_from
+
+    def _read_reference_tool(self) -> Any:
+        @tool(
+            "read_reference",
+            "Return a referenced change's workflow without changing the candidate or controls.",
+            {
+                "type": "object",
+                "properties": {"name": {"type": "string", "enum": list(self._references)}},
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+        )
+        async def read_reference(args: dict[str, Any]) -> dict[str, Any]:
+            name = args["name"]
+            try:
+                text = self._reference(name)
+            except (OSError, ValueError, TypeError, KeyError):
+                return _failure(f"Cannot read {name}. Check the source.")
+            return {"content": [{"type": "text", "text": _compact(text)}]}
+
+        return read_reference
+
+    def _reference(self, name: str) -> str:
+        artifact = self._references[name].artifact
+        if not artifact:
+            raise ValueError("no retained artifact")
+        return (self._root / artifact).read_text()
+
+    def _describe(self, name: str) -> str:
+        source = self._references[name]
+        sub = source.submission
+        title = source.summary or sub.summary or sub.source.get("instruction", "")[:100]
+        return f"{name}: {title}" if title else name
+
+
+def _failure(message: str) -> dict[str, Any]:
+    return {"is_error": True, "content": [{"type": "text", "text": message}]}
+
+
+def _images(root: Path, inputs: Inputs) -> list[tuple[str, Path]]:
+    """Labelled existing image files from the bound inputs; list values get ordinals."""
+    found: list[tuple[str, Path]] = []
+    for label, bound in bindings(root, inputs).items():
+        paths = bound if isinstance(bound, list) else [bound]
+        for i, path in enumerate(paths, 1):
+            if (mimetypes.guess_type(path.name)[0] or "").startswith("image/") and path.is_file():
+                found.append((f"{label} {i}" if isinstance(bound, list) else label, path))
+    return found
 
 
 def _compact(text: str) -> str:
@@ -190,4 +248,7 @@ def _correction(objections: list[Diagnostic]) -> str:
         else "Applied, but the check found:"
     )
     lines = "\n".join(f"- {d.message}" for d in objections)
-    return f"{head}\n{lines}\nSubmit only the corrections."
+    return (
+        f"{head}\n{lines}\nSubmit only the corrections. "
+        "Your summary must describe the whole change, including your earlier edits."
+    )

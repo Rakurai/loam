@@ -34,7 +34,7 @@ from claude_agent_sdk import (
 from pydantic import TypeAdapter
 
 from .adapter import AgentAssignment, Object
-from .builder import BUILDER_SCHEMA, BuilderPrompt
+from .builder import BuilderPrompt
 from .models import Change, Diagnostic, Record, Usage
 
 LOCAL_FAILURES = 2
@@ -185,9 +185,10 @@ class Facility:
             "builder",
             builder.prompt,
             builder.system_prompt,
-            BUILDER_SCHEMA,
+            builder.schema,
             builder.allowed,
             builder.servers,
+            images=builder.images,
             cwd=candidate.parent,
         )
         return await self._attempts(call, restore)

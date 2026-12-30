@@ -102,7 +102,7 @@ class Work(Job):
         ctx.inputs = bindings(self.root, sub.inputs)
         if sub.kind == "edits":
             controls, issues = await self.adapter.apply_edits(
-                ctx, candidate, sub.source["edits"], controls
+                ctx, candidate, sub.source["edits"], controls, basis=b
             )
             if issues:
                 c.diagnostics.extend(issues)
@@ -156,6 +156,7 @@ class Work(Job):
                             result_edit.get("ops", []),
                             controls,
                             result_edit.get("controls", {}),
+                            basis=b,
                         )
                     else:
                         invalid = [
