@@ -4,7 +4,7 @@
 
 Trellis and Optimus use one local FastAPI service to commission work. Either can disconnect immediately after acceptance. A project directory and a record ID are enough to follow the result from another process.
 
-The [project and inspection contract](loam-project-and-inspection.md) defines durable evidence and the offline reader. The [adapter contract](loam-adapter.md) defines domain work. This contract connects those two for [Loam L1–L8](../PRD.md), [Trellis T1–T7](../../../trellis/docs/PRD.md), [Optimus O1–O5](../../../optimus/docs/PRD.md) and [comfy-opt C1–C6](../../../comfy-opt/docs/PRD.md). Call names below describe the interface. Repository owners choose HTTP routes and Python models during implementation.
+The [project and inspection contract](loam-project-and-inspection.md) defines durable evidence and the offline reader. The [adapter contract](loam-adapter.md) defines domain work. This contract connects those two for [Loam L1–L8](../PRD.md), [Trellis T1–T8](../../../trellis/docs/PRD.md), [Optimus O1–O5](../../../optimus/docs/PRD.md) and [comfy-opt C1–C6](../../../comfy-opt/docs/PRD.md). Call names below describe the interface. Repository owners choose HTTP routes and Python models during implementation.
 
 ## 1. Lifetime and scope
 
@@ -12,7 +12,7 @@ The launcher checks status and reuses the running service or starts it if absent
 
 Every project call names its current absolute directory. IDs and preparation handles resolve within that project. Different spellings of the same directory share scheduling and stop scope. A copied project is independent. Move projects while idle and use the new directory on subsequent calls. There is no project registration, active selection or project ID.
 
-Only local callers may use the service. Service settings govern Loam’s own agents and capacity. Project settings govern the configured adapter, including the ComfyUI instance. Trellis and Optimus retain their own reasoning settings. The operator runs ComfyUI.
+Only local callers may use the service. Service settings govern Loam’s own agents and capacity. Project settings govern the configured adapter, including the ComfyUI instance. Trellis and Optimus retain their own reasoning settings. Trellis runs a separate ComfyUI instance for each project. Loam never starts or stops one.
 
 ## 2. Calls
 
