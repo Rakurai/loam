@@ -15,7 +15,7 @@ import math
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 
 from .adapter import Adapter
 from .client import Refused
@@ -30,13 +30,7 @@ LIMIT_KEYS = ("seconds", "correction_rounds", "agent_turns")
 _STRICT = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
-def _nonblank(v: str) -> str:
-    if not v.strip():
-        raise ValueError("must be a nonempty string")
-    return v
-
-
-NonBlank = Annotated[str, AfterValidator(_nonblank)]
+NonBlank = Annotated[str, Field(pattern=r"\S")]
 Positive = Annotated[int | float, Field(gt=0)]
 
 
@@ -150,8 +144,7 @@ def _report(exc: ValidationError, prefix: str, errors: Errors) -> set[str]:
         path = prefix
         for part in e["loc"]:
             path += f"{'.' if path else ''}{part}"
-        message = str(e["ctx"]["error"]) if e["type"] == "value_error" else e["msg"]
-        _err(errors, path or "request", message)
+        _err(errors, path or "request", e["msg"])
         if e["loc"]:
             failed.add(str(e["loc"][0]))
     return failed
@@ -359,37 +352,20 @@ def validate_limits(
         return {}
     defaults = config.get("defaults") or {}
     ceilings = config.get("ceilings") or {}
-    chosen: dict[str, Any] = {}
-    for key in value:
-        if value[key] is None:
-            _err(errors, f"limits.{key}", "expected a value")
-        elif key == "adapter":
-            chosen[key] = value[key]
-        elif key not in LIMIT_KEYS:
-            _err(errors, f"limits.{key}", "unsupported limit")
-        elif key not in applicable:
-            _err(errors, f"limits.{key}", "does not apply to this request")
-        else:
-            chosen[key] = value[key]
-    for key in LIMIT_KEYS:
-        if key in applicable and key not in value and defaults.get(key) is not None:
-            chosen[key] = defaults[key]
-    failed: set[str] = set()
-    try:
-        _LimitsShape.model_validate(chosen)
-    except ValidationError as exc:
-        failed = _report(exc, "limits", errors)
+    chosen = {k: defaults[k] for k in applicable if k in defaults} | value
+    failed = _shape(_LimitsShape, chosen, "limits", errors)
     out: dict[str, Any] = {}
-    for key in LIMIT_KEYS:
-        if key not in chosen or key in failed:
+    for key, n in chosen.items():
+        if key in failed:
             continue
-        ceiling = ceilings.get(key)
-        if _is_num(ceiling) and chosen[key] > ceiling:
-            _err(errors, f"limits.{key}", f"exceeds the ceiling of {ceiling}")
+        if n is None:
+            _err(errors, f"limits.{key}", "Expected a value")
+        elif key != "adapter" and key not in applicable:
+            _err(errors, f"limits.{key}", "Does not apply to this request")
+        elif key in ceilings and n > ceilings[key]:
+            _err(errors, f"limits.{key}", f"Exceeds the ceiling of {ceilings[key]}")
         else:
-            out[key] = chosen[key]
-    if "adapter" in chosen and "adapter" not in failed:
-        out["adapter"] = copy.deepcopy(chosen["adapter"])
+            out[key] = copy.deepcopy(n)
     return out
 
 
@@ -405,13 +381,11 @@ def _execution(
     try:
         shape = _ExecutionShape.model_validate(value)
     except ValidationError as exc:
-        failed = _report(exc, field, errors)
+        _report(exc, field, errors)
         if not isinstance(value, dict):
             return {}
         count = 1
         inputs_in, scoring = value.get("inputs", {}), value.get("scoring", "original")
-        if "scoring" in failed:
-            scoring = "original"
     else:
         count, inputs_in, scoring = shape.count, shape.inputs, shape.scoring
     inputs = validate_inputs(inputs_in, f"{field}.inputs", root, errors)

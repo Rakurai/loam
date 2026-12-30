@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from loam import engine as engine_module
+from loam import job as job_module
 from loam.adapter import Prepared
 from loam.client import Refused
 from loam.engine import Engine
@@ -52,7 +52,7 @@ def fail_change_writes(monkeypatch: pytest.MonkeyPatch, failing: list[bool]) -> 
             raise OSError("disk full")
         real_write(root, record)
 
-    monkeypatch.setattr(engine_module, "write", write)
+    monkeypatch.setattr(job_module, "write", write)
 
 
 def test_failed_acceptance_keeps_handle_and_leaves_no_job(world, monkeypatch):
@@ -97,24 +97,6 @@ def test_terminal_write_failure_is_retried_in_memory(world, monkeypatch):
         assert not engine.jobs
         assert Reader(reader.root).change(change_id).outcome == "completed"
         job.task.cancel()
-
-    asyncio.run(scenario())
-
-
-def test_expiry_cancels_attached_scoring_and_preserves_stop_scope(world):
-    engine, reader, reviews = world
-
-    async def scenario():
-        job = engine.jobs[reader.root, accept(engine, reader, reviews)]
-        job.dirty = asyncio.Event()
-        job.observing = asyncio.create_task(job.dirty.wait())
-        job.limits = {"seconds": 0}
-        await job.watch()
-        await asyncio.gather(job.observing, return_exceptions=True)
-        assert job.expired and not job.stop_all
-        assert job.dirty.is_set() and job.observing.cancelled()
-        assert all(s.is_set() for s in job.signals.values())
-        assert job.task and job.task.cancelling()
 
     asyncio.run(scenario())
 

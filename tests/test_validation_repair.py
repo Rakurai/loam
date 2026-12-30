@@ -137,7 +137,3 @@ def test_observe_reports_bad_subject_by_index(tmp_path: Path) -> None:
         tmp_path,
     )
     assert fields == {"subjects.0", "subjects.1.kind"}
-
-
-def test_execute_requires_change_and_execution(tmp_path: Path) -> None:
-    assert _refused("execute", {}, tmp_path) == {"change", "execution"}

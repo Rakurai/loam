@@ -14,8 +14,7 @@ r = Reader("path/to/project")      # r.root: absolute Path, r.project: Project
 ```
 
 All results are Pydantic v2 models from `loam.models` (unknown fields ignored;
-nullable, list and dict fields default). Every call reads the files afresh and
-never writes. Lists are newest first by `accepted_at`, then ascending ID.
+nullable, list and dict fields default). By default each call reads files afresh. Use `Reader(dir, snapshot=True)` for repeated lookups within one projection. Call `refresh()` or create a new projection on the next poll. See [architecture](docs/architecture.md). Lists are newest first by `accepted_at`, then ascending ID.
 
 | Call | Returns |
 | --- | --- |
@@ -31,8 +30,8 @@ never writes. Lists are newest first by `accepted_at`, then ascending ID.
 | `observations(change=None, run=None, subjects=None)` | `list[Observation]`, each once; filters AND together. Change/run match contained subjects and requests whose `source_run` is that run |
 | `observation(id)`, `answer(id)`, `answer_observation(id)` | `Observation`, `Answer`, owning `Observation` |
 | `Reader.match(q1, q2)` | `bool`; equality of every `Question` field except `id` |
-| `latest(question, subjects)` | `list[Answer]`: one available answer per subject, greatest `at`, ties to the greatest answer ID |
-| `newer_unavailable(question, subjects)` | unavailable answers newer than the selected one |
+| `latest(question, subjects, observations=None)` | `list[Answer]`: one available answer per subject, greatest `at`, ties to the greatest answer ID |
+| `newer_unavailable(question, subjects, observations=None)` | unavailable answers newer than the selected one |
 | `summarize(rubric, summary, subjects, answers)` | `Summarized` with `answer_ids`, `contributing_ids`, `total`, `available`, `missing`, `value` |
 
 `summary` is a summary ID in `rubric` (or a `Summary`); `answers` are answer IDs.
@@ -40,7 +39,7 @@ Unknown IDs, mismatched definitions, subjects outside scope and several answers
 for one subject raise `ReaderError`. `ReaderError` carries `kind`
 (`unknown_id`, `invalid_record`, `broken_link`, `missing_file`), `reason`, `id`
 and `path`. Unreadable records found while listing are skipped and collected in
-`Reader.problems` (reset by `changes()`).
+`Reader.problems` (cleared on refresh). Supplying observation IDs restricts latest-answer selection to those records.
 
 ```python
 r = Reader("docs/contracts/examples/program")
@@ -90,5 +89,5 @@ commissions use ANTHROPIC_BASE_URL and LOAM_MODEL. Private SDK sessions,
 logs and the session index live under each project's .loam/agents directory.
 They may contain instructions, images and tool responses. Keep them private.
 Only set LOAM_FALLBACK_MODEL for an authorized Bedrock fallback after two
-unsuccessful local attempts. LOAM_LOCAL_SECONDS caps local attempts when set.
+unsuccessful local attempts. Supply the region and profile via the normal AWS environment. LOAM_LOCAL_SECONDS caps local attempts when set.
 Use `uv run ruff check src` and `uv run mypy src` before local merges.

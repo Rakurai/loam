@@ -9,8 +9,8 @@ listed by path in ``Reader.problems``; direct lookups of an unreadable record ra
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
-from datetime import UTC, datetime
+from collections.abc import Iterable
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
 
@@ -51,11 +51,7 @@ class ReaderError(Exception):
 
 
 def _ts(value: str) -> datetime:
-    try:
-        dt = datetime.fromisoformat(value)
-    except ValueError:
-        return datetime.min.replace(tzinfo=UTC)
-    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+    return datetime.fromisoformat(value)
 
 
 def _canon(obj: Any) -> str:
@@ -75,6 +71,49 @@ def _available(a: Answer) -> bool:
     return a.value is not None and a.unavailable is None
 
 
+class _Runs:
+    def __init__(self, runs: Iterable[Run]):
+        self.by_change: dict[str, list[Run]] = {}
+        self.by_subject: dict[Subject, Run] = {}
+        for run in _newest_first(runs):
+            self.by_change.setdefault(run.change, []).append(run)
+            self.by_subject[Subject(kind="run", id=run.id)] = run
+            for s in run.samples:
+                self.by_subject[Subject(kind="sample", id=s.id)] = run
+            for output in run.outputs:
+                self.by_subject[Subject(kind="output", id=output.id)] = run
+
+    def owner(self, subject: Subject) -> Run:
+        if subject not in self.by_subject:
+            raise ReaderError("unknown_id", f"no such {subject.kind}", id=subject.id)
+        return self.by_subject[subject]
+
+
+class _Observations:
+    def __init__(self, observations: Iterable[Observation]):
+        self.records = _newest_first(observations)
+        self.answers: dict[str, tuple[Observation, Answer]] = {}
+        self.by_subject: dict[Subject, list[Observation]] = {}
+        self.by_source: dict[str, list[Observation]] = {}
+        for obs in self.records:
+            if obs.source_run:
+                self.by_source.setdefault(obs.source_run, []).append(obs)
+            for subject in obs.subjects:
+                self.by_subject.setdefault(subject, []).append(obs)
+            for answer in obs.answers:
+                self.answers[answer.id] = (obs, answer)
+
+    def pair(self, id: str) -> tuple[Observation, Answer]:
+        if id not in self.answers:
+            raise ReaderError("unknown_id", "no such answer", id=id)
+        return self.answers[id]
+
+    def touching(self, subjects: Iterable[Subject], runs: Iterable[Run] = ()) -> list[Observation]:
+        matching = {o.id: o for sub in subjects for o in self.by_subject.get(sub, ())}
+        matching.update((o.id, o) for r in runs for o in self.by_source.get(r.id, ()))
+        return _newest_first(matching.values())
+
+
 class Reader:
     def __init__(self, project: Path | str, snapshot: bool = False):
         """With `snapshot`, each record is read once and each projection indexed
@@ -82,7 +121,9 @@ class Reader:
         self.root: Path = Path(project).expanduser().resolve()
         self.snapshot = snapshot
         self._records: dict[Path, BaseModel | ReaderError] = {}
-        self._projections: dict[str, list[Any]] = {}
+        self._changes: list[Change] | None = None
+        self._runs: _Runs | None = None
+        self._observations: _Observations | None = None
         self._issues: dict[str, list[Problem]] = {}
         self.project: Project = self._open()
 
@@ -103,17 +144,10 @@ class Reader:
 
     def refresh(self) -> Project:
         self._records.clear()
-        self._projections.clear()
+        self._changes = self._runs = self._observations = None
         self._issues.clear()
         self.project = self._open()
         return self.project
-
-    def _projection[T](self, key: str, build: Callable[[], list[T]]) -> list[T]:
-        if not self.snapshot:
-            return build()
-        if key not in self._projections:
-            self._projections[key] = build()
-        return self._projections[key]
 
     def _load(self, path: Path, model: type[M]) -> M:
         if self.snapshot and path in self._records:
@@ -156,12 +190,9 @@ class Reader:
     # ---- changes --------------------------------------------------------
 
     def changes(self) -> list[Change]:
-        return list(
-            self._projection(
-                "changes",
-                lambda: _newest_first(c for _, c in self._scan("changes/*/change.json", Change)),
-            )
-        )
+        if self._changes is None or not self.snapshot:
+            self._changes = _newest_first(c for _, c in self._scan("changes/*/change.json", Change))
+        return list(self._changes)
 
     def roots(self) -> list[Change]:
         return [c for c in self.changes() if c.parent is None]
@@ -252,33 +283,23 @@ class Reader:
 
     # ---- runs -----------------------------------------------------------
 
-    def _all_runs(self) -> list[Run]:
-        return self._projection(
-            "runs",
-            lambda: _newest_first(r for _, r in self._scan("changes/*/runs/*/run.json", Run)),
-        )
+    def _run_index(self) -> _Runs:
+        if self._runs is None or not self.snapshot:
+            self._runs = _Runs(r for _, r in self._scan("changes/*/runs/*/run.json", Run))
+        return self._runs
 
     def runs(self, change: str) -> list[Run]:
         self.change(change)
-        return [r for r in self._all_runs() if r.change == change]
+        return list(self._run_index().by_change.get(change, []))
 
     def run(self, id: str) -> Run:
-        for r in self._all_runs():
-            if r.id == id:
-                return r
-        raise ReaderError("unknown_id", "no such run", id=id)
+        return self._run_index().owner(Subject(kind="run", id=id))
 
     def sample_run(self, id: str) -> Run:
-        for r in self._all_runs():
-            if any(s.id == id for s in r.samples):
-                return r
-        raise ReaderError("unknown_id", "no such sample", id=id)
+        return self._run_index().owner(Subject(kind="sample", id=id))
 
     def output_run(self, id: str) -> Run:
-        for r in self._all_runs():
-            if any(o.id == id for o in r.outputs):
-                return r
-        raise ReaderError("unknown_id", "no such output", id=id)
+        return self._run_index().owner(Subject(kind="output", id=id))
 
     def sample(self, id: str) -> Sample:
         return next(s for s in self.sample_run(id).samples if s.id == id)
@@ -311,11 +332,12 @@ class Reader:
 
     # ---- observations ---------------------------------------------------
 
-    def _all_observations(self) -> list[Observation]:
-        return self._projection(
-            "observations",
-            lambda: _newest_first(o for _, o in self._scan("observations/*.json", Observation)),
-        )
+    def _observation_index(self) -> _Observations:
+        if self._observations is None or not self.snapshot:
+            self._observations = _Observations(
+                o for _, o in self._scan("observations/*.json", Observation)
+            )
+        return self._observations
 
     def observation(self, id: str) -> Observation:
         path = self.root / "observations" / (self._safe(id) + ".json")
@@ -324,13 +346,10 @@ class Reader:
         return self._load(path, Observation)
 
     def answer_observation(self, answer_id: str) -> Observation:
-        for o in self._all_observations():
-            if any(a.id == answer_id for a in o.answers):
-                return o
-        raise ReaderError("unknown_id", "no such answer", id=answer_id)
+        return self._observation_index().pair(answer_id)[0]
 
     def answer(self, id: str) -> Answer:
-        return next(a for a in self.answer_observation(id).answers if a.id == id)
+        return self._observation_index().pair(id)[1]
 
     def _contained(self, runs: list[Run]) -> set[Subject]:
         subs: set[Subject] = set()
@@ -351,21 +370,20 @@ class Reader:
         By change or run: observations of contained subjects, plus requests
         whose `source_run` names a matching run (pending ones included).
         """
-        result = self._all_observations()
-        if change is not None:
-            runs = self.runs(change)
-            result = self._touching(result, runs)
+        index = self._observation_index()
+        runs = self.runs(change) if change is not None else None
         if run is not None:
-            result = self._touching(result, [self.run(run)])
+            selected = self.run(run)
+            if runs is not None and selected not in runs:
+                return []
+            runs = [selected]
+        if runs is None:
+            return list(index.records) if subjects is None else index.touching(subjects)
+        result = index.touching(self._contained(runs), runs)
         if subjects is not None:
             wanted = set(subjects)
-            result = [o for o in result if wanted & set(o.subjects)]
+            result = [o for o in result if wanted.intersection(o.subjects)]
         return result
-
-    def _touching(self, obs: list[Observation], runs: list[Run]) -> list[Observation]:
-        subs = self._contained(runs)
-        ids = {r.id for r in runs}
-        return [o for o in obs if o.source_run in ids or subs & set(o.subjects)]
 
     # ---- matching, latest, summarize -------------------------------------
 
@@ -383,7 +401,7 @@ class Reader:
         wanted = {s for s in subjects if s.kind == question.scope}
         out: list[tuple[Answer, str]] = []
         named = (
-            self._all_observations()
+            self._observation_index().touching(wanted)
             if observations is None
             else [self.observation(i) for i in dict.fromkeys(observations)]
         )
@@ -461,19 +479,20 @@ class Reader:
                 raise ReaderError(
                     "invalid_record", f"subject {s.kind} outside scope {qdef.scope}", id=s.id
                 )
-        known = self._contained(self._all_runs())
+        known = self._run_index().by_subject
         for s in intended:
             if s not in known:
                 raise ReaderError("unknown_id", f"no such {s.kind}", id=s.id)
         answer_ids = list(dict.fromkeys(answers))
         by_subject: dict[Subject, Answer] = {}
+        index = self._observation_index()
+        intended_set = set(intended)
         for aid in answer_ids:
-            obs = self.answer_observation(aid)
-            a = next(x for x in obs.answers if x.id == aid)
+            obs, a = index.pair(aid)
             local = next((q for q in obs.rubric.questions if q.id == a.question), None)
             if local is None or not self.match(local, qdef):
                 raise ReaderError("invalid_record", "answer definition does not match", id=aid)
-            if a.subject not in intended:
+            if a.subject not in intended_set:
                 raise ReaderError("invalid_record", "answer subject not intended", id=aid)
             if a.subject in by_subject:
                 raise ReaderError("invalid_record", "multiple answers for one subject", id=aid)

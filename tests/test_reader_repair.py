@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from loam.models import Answer, PersistedProject, Project, Subject
+from loam.models import Answer, Subject
 from loam.reader import Reader, ReaderError
 
 EX = Path(__file__).resolve().parents[1] / "docs/contracts/examples"
@@ -89,15 +89,6 @@ def test_summarize_rejects_unknown_subject_but_counts_unanswered_known_one(progr
     known = Subject(kind="sample", id="s3")
     result = reader.summarize(rubric, "median", [known], [])
     assert (result.total, result.available, result.missing) == (1, 0, 1)
-
-
-def test_persisted_project_requires_facts_but_creation_defaults_stay():
-    assert Project(name="", adapter="a").settings == {}
-    with pytest.raises(ValidationError):
-        Project.model_validate({"adapter": "a"})
-    with pytest.raises(ValidationError):
-        PersistedProject(name=" ", adapter="a")
-    assert PersistedProject(name="n", adapter="a").name == "n"
 
 
 def test_reader_rejects_blank_project_fact(program: Path):

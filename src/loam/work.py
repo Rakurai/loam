@@ -8,20 +8,15 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from . import models as m
-from .adapter import Assignment, Validation
-from .agents import AgentInfrastructure, AgentLimit, Facility, InvalidControls
+from .adapter import Assignment, Context, Validation
+from .agents import Facility, InvalidControls
 from .diagnostics import fault
-from .engine import Item, Job, Judge
+from .job import Item, Job, Judge
 from .scoring import score, subjects
 from .storage import atomic, basis, bindings, copy, diff, now, uid, write
 
 
 class Work(Job):
-    obs: m.Observation | None = None
-    observing: asyncio.Task[None] | None = None
-    run: m.Run
-    rubric: m.Rubric
-
     def save(self, item: Item) -> None:
         write(self.root, item)
 
@@ -34,13 +29,12 @@ class Work(Job):
             c = self.reader.change(p.change)
             await self.execute(c, p, False)
         else:
-            self.obs = p
             await self.observe(p)
             return
         if self.observing:
             await self.observing
 
-    async def observe(self, o: m.Observation) -> None:
+    async def observe(self, o: m.Observation, source: m.Run | None = None) -> None:
         try:
             while True:
                 self.guard(o)
@@ -56,7 +50,7 @@ class Work(Job):
                 self.guard(o)
                 if count != len(o.subjects):
                     continue
-                if not o.source_run or self.run.ended_at:
+                if source is None or source.ended_at:
                     break
                 self.dirty.clear()
                 await self.dirty.wait()
@@ -65,41 +59,9 @@ class Work(Job):
             if self.signals[o.id].is_set() and not self.expired:
                 self.finish(o, "stopped")
             else:
-                if self.expired or isinstance(exc, AgentLimit):
-                    issue = m.Diagnostic(
-                        category="limit", message="Observation allowance exhausted"
-                    )
-                elif isinstance(exc, AgentInfrastructure):
-                    issue = m.Diagnostic(category="infrastructure", message=str(exc))
-                else:
-                    issue = fault("Observation", o.id, exc)
-                self.finish(o, "failed", issue)
+                self.finish(o, "failed", self.failure(exc))
         finally:
             self.active(o.id, False)
-
-    def scoring(self) -> None:
-        if self.stop_all or self.expired or not self.rubric.questions:
-            return
-        pairs = subjects(self.run, self.rubric)
-        if not pairs:
-            return
-        if not self.obs:
-            self.dirty = asyncio.Event()
-            self.obs = m.Observation(
-                id=uid(),
-                adapter=self.run.adapter,
-                accepted_at=now(),
-                phase="Queued",
-                source_run=self.run.id,
-                rubric=self.rubric,
-                subjects=pairs,
-            )
-            self.publish(self.obs)
-            self.observing = asyncio.create_task(self.observe(self.obs))
-        elif self.obs.unfinished:
-            self.obs.subjects = pairs
-            self.save(self.obs)
-            self.dirty.set()
 
     async def construct(self, c: m.Change) -> None:
         sub = c.submission
@@ -197,7 +159,8 @@ class Work(Job):
                                 ended_at=now(),
                             )
                         )
-            retain()
+            else:
+                retain()
             self.guard(c)
             c.phase = "Validating"
             self.save(c)
@@ -210,39 +173,44 @@ class Work(Job):
                 c.diagnostics.extend(result.diagnostics)
                 self.finish(c, "failed")
                 return
-            if result.deferred:
-                if result.diagnostics:
-                    result.diagnostics[0].details["deferred"] = result.deferred
-                else:
-                    result.diagnostics.append(
-                        m.Diagnostic(
-                            category="other",
-                            message="Checks deferred",
-                            details={"deferred": result.deferred},
-                        )
-                    )
-            spec = sub.execution
-            if not spec:
-                c.diagnostics.extend(result.diagnostics)
-                self.finish(c, "completed")
-                return
-            run = m.Run(
-                id=uid(),
-                adapter=c.adapter,
-                accepted_at=now(),
-                origin="construction",
-                change=c.id,
-                requested=spec.count,
-                inputs=spec.inputs,
-                settings={"scoring": spec.model_dump()["scoring"]},
-            )
-            c.phase = "Executing"
-            self.save(c)
-            self.active(c.id, False)
-            objections = await self.execute(c, run, repair, result.diagnostics)
+            objections = await self.after_validation(c, result, repair)
             if not objections:
                 return
             self.active(c.id, True)
+
+    async def after_validation(
+        self, c: m.Change, result: Validation, repair: bool
+    ) -> list[m.Diagnostic]:
+        if result.deferred:
+            if result.diagnostics:
+                result.diagnostics[0].details["deferred"] = result.deferred
+            else:
+                result.diagnostics.append(
+                    m.Diagnostic(
+                        category="other",
+                        message="Checks deferred",
+                        details={"deferred": result.deferred},
+                    )
+                )
+        spec = c.submission.execution
+        if not spec:
+            c.diagnostics.extend(result.diagnostics)
+            self.finish(c, "completed")
+            return []
+        run = m.Run(
+            id=uid(),
+            adapter=c.adapter,
+            accepted_at=now(),
+            origin="construction",
+            change=c.id,
+            requested=spec.count,
+            inputs=spec.inputs,
+            settings={"scoring": spec.model_dump()["scoring"]},
+        )
+        c.phase = "Executing"
+        self.save(c)
+        self.active(c.id, False)
+        return await self.execute(c, run, repair, result.diagnostics)
 
     async def execute(
         self, c: m.Change, run: m.Run, repair: bool, blockers: list[m.Diagnostic] | None = None
@@ -251,21 +219,18 @@ class Work(Job):
         lock = self.engine.slots.setdefault(("change", self.root, c.id), asyncio.Semaphore(1))
         async with lock, self.slot(key, "executions_per_project", str(self.root)):
             self.guard(self.primary)
-            self.run = run
             scoring = run.settings["scoring"]
-            self.rubric = (
+            rubric = (
                 c.rubric
                 if scoring == "original"
                 else m.Rubric()
                 if scoring == "none"
                 else m.Rubric.model_validate(scoring)
             )
-            self.provisional = run.origin == "construction"
-            self.change = c
             run.started_at = now()
             run.phase = "Rendering"
-            record = c if self.provisional else run
-            if not self.provisional:
+            record = c if run.origin == "construction" else run
+            if record is run:
                 self.save(run)
             b = basis(self.root, c)
             assert b
@@ -284,7 +249,7 @@ class Work(Job):
             for p in [spec.submitted_dir, spec.outputs_dir]:
                 p.mkdir(parents=True, exist_ok=True)
             ctx = self.context(record, [b.artifact], [path])
-            self.ctx = ctx
+            report = RunReport(self, c, run, ctx, rubric)
             ctx.inputs = spec.inputs
             if blockers and any(
                 d.category in ("dependency", "infrastructure", "limit") for d in blockers
@@ -294,7 +259,7 @@ class Work(Job):
                 if blockers:
                     c.diagnostics.extend(blockers)
                 try:
-                    res = await self.adapter.execute(ctx, spec, self)
+                    res = await self.adapter.execute(ctx, spec, report)
                     run.limitation = res.limitation
                     if res.diagnostic:
                         run.diagnostics.append(res.diagnostic)
@@ -326,7 +291,7 @@ class Work(Job):
                 if isinstance(x, m.Diagnostic) and x.category == "candidate"
             ]
             stopped = ctx.stop.is_set() and not self.expired
-            if self.provisional:
+            if report.provisional:
                 if repair and defects and not stopped and not self.expired:
                     target = (
                         path.parents[1] / "attempts" / str(len(c.corrections) + 1) / "execution"
@@ -342,8 +307,44 @@ class Work(Job):
                     m.Diagnostic(category="other", message=run.limitation or "No usable draw")
                 )
             self.finish(run, "stopped" if stopped else "completed" if done else "failed")
-            self.scoring()
+            report.scoring()
             return []
+
+
+class RunReport:
+    """One execution, including the provisional phase before its first success."""
+
+    def __init__(self, work: Work, change: m.Change, run: m.Run, ctx: Context, rubric: m.Rubric):
+        self.work = work
+        self.change = change
+        self.run = run
+        self.ctx = ctx
+        self.rubric = rubric
+        self.provisional = run.origin == "construction"
+        self.obs: m.Observation | None = None
+
+    def scoring(self) -> None:
+        if self.work.stop_all or self.work.expired or not self.rubric.questions:
+            return
+        pairs = subjects(self.run, self.rubric)
+        if not pairs:
+            return
+        if not self.obs:
+            self.obs = m.Observation(
+                id=uid(),
+                adapter=self.run.adapter,
+                accepted_at=now(),
+                phase="Queued",
+                source_run=self.run.id,
+                rubric=self.rubric,
+                subjects=pairs,
+            )
+            self.work.publish(self.obs)
+            self.work.observing = asyncio.create_task(self.work.observe(self.obs, self.run))
+        elif self.obs.unfinished:
+            self.obs.subjects = pairs
+            self.work.save(self.obs)
+            self.work.dirty.set()
 
     def sample(self, draw: int) -> m.Sample:
         for s in self.run.samples:
@@ -358,7 +359,7 @@ class Work(Job):
 
     def progress(self) -> None:
         if not self.provisional:
-            self.save(self.run)
+            self.work.save(self.run)
             self.scoring()
 
     async def submitted(self, draw: int, evidence: dict[str, Any]) -> None:
@@ -372,7 +373,7 @@ class Work(Job):
             m.Output(
                 id=uid(),
                 sample=self.sample(draw).id,
-                path=str(path.relative_to(self.root)),
+                path=str(path.relative_to(self.work.root)),
                 media_type=media_type,
             )
         )
@@ -389,7 +390,7 @@ class Work(Job):
             self.run.diagnostics.append(d)
         if self.provisional and outcome == "completed":
             self.provisional = False
-            self.publish(self.run)
-            self.signals[self.run.id] = self.ctx.stop
-            self.finish(self.change, "completed")
+            self.work.publish(self.run)
+            self.work.signals[self.run.id] = self.ctx.stop
+            self.work.finish(self.change, "completed")
         self.progress()

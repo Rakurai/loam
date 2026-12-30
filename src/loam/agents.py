@@ -239,9 +239,13 @@ class Facility:
             except (AgentStopped, AgentLimit):
                 raise
             except (AgentError, TimeoutError, ClaudeSDKError, ConnectionError) as exc:
+                if isinstance(exc, ResultError) and isinstance(exc.data.get("usage"), dict):
+                    _account(usage, exc.data["usage"], exc.data.get("total_cost_usd"))
                 if self.stop.is_set():
                     raise AgentStopped("stopped") from exc
-                if isinstance(exc, ResultError) and exc.subtype == "error_max_turns":
+                if isinstance(exc, ResultError) and (
+                    exc.subtype == "error_max_turns" or exc.terminal_reason == "max_turns"
+                ):
                     raise AgentLimit("Agent turn allowance reached") from exc
                 if not (local and os.environ.get("LOAM_FALLBACK_MODEL")):
                     if isinstance(exc, AgentError):
@@ -347,7 +351,7 @@ class Facility:
                     log.append(msg)
                     if isinstance(msg, ResultMessage):
                         result = msg
-                        _account(usage, result)
+                        _account(usage, result.usage or {}, result.total_cost_usd)
             finally:
                 watcher.cancel()
                 self._save(key, usage, opts.resume, log, result)
@@ -402,8 +406,7 @@ def _plain(obj: Any) -> Any:
     return {"type": type(obj).__name__, **data}
 
 
-def _account(usage: Usage, r: ResultMessage) -> None:
-    u = r.usage or {}
+def _account(usage: Usage, u: dict[str, Any], cost: float | None) -> None:
     ins = [
         u.get(k) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
     ]
@@ -411,7 +414,7 @@ def _account(usage: Usage, r: ResultMessage) -> None:
     usage.input_tokens = sum(known) if known else None
     out = u.get("output_tokens")
     usage.output_tokens = out if isinstance(out, int) else None
-    usage.cost_usd = r.total_cost_usd
+    usage.cost_usd = cost
 
 
 def _seconds() -> float | None:

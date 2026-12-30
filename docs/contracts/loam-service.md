@@ -23,13 +23,13 @@ Refused = {errors: [{field: string, message: string}]}
 Accepted = {id: ID}
 ~~~
 
-Return at least one error on refusal. Name the affected request field, including nested fields or list positions where useful. Use `request` for a problem affecting the whole call. Return independent errors together where possible. A refusal starts no work, creates no record and consumes no preparation. A failure after acceptance belongs in the records.
+Return at least one error on refusal. Name the affected request field with dotted object keys and zero-based list positions such as `rubric.questions.0.id`. Use `request` for a problem affecting the whole call. Return independent errors together where possible. A refusal starts no work, creates no record and consumes no preparation. A failure after acceptance belongs in the records. Internal faults are server errors with a diagnostic reference. Do not treat them as refusals or automatically replay an uncertain submission.
 
 | Call | Result and effect |
 | --- | --- |
 | `status()` | Service readiness and installed adapter names and revisions. |
 | `models()`, `limits()` | Available Loam model choices, effective selections, applicable capacity, time and usage limits, defaults and allowed overrides. Omit secrets. |
-| `configure(models?, limits?)` | Update Loam’s machine settings and return the effective public configuration. Keep credential values private. |
+| `configure(models?, limits?)` | Update only the supplied machine-setting keys, preserving omitted models, defaults and capacity keys. Return the effective public configuration. Keep credential values private. |
 | `create(project, name, adapter, settings, defaults)` | Create an empty project and return its manifest. Refuse to overwrite an existing project. |
 | `update(project, settings?, defaults?)` | Validate and replace the supplied sections of the manifest. Preserve omitted sections, domain and history. Return the updated manifest. |
 | `describe(adapter)` | Domain declarations for project setup, construction, execution and questions. Works before a project exists. |
@@ -111,7 +111,7 @@ A caller polls activity and refreshes the reader, joining on ID. Include work st
 
 Apply the stop to queued work too. A change stop prevents its submission from starting further attached work. Until a provisional construction execution has a retained run ID, its stop target is the change. An ended record can identify still-active work within its scope. Never reopen or rewrite the ended record. A known target with nothing left to stop returns an empty list. Refuse an unknown target. A stop acknowledges the signal. Poll until the affected work leaves activity. Late external files do not acquire scores or sample identities.
 
-When the service is unreachable, live state is unknown. After restart, a successful activity lookup excludes abandoned work. Refresh the reader to distinguish an ended record from an unfinished one with no live owner. The latter is no longer running in Loam. Accepted records survive restart, including queued requests that never started. No recovery, replay, duplicate suppression or inferred stop record is promised.
+When the service is unreachable, live state is unknown. After restart, a successful activity lookup excludes abandoned work. Refresh the reader to distinguish an ended record from an unfinished one with no live owner. The latter is no longer running in Loam. Accepted records survive restart, including queued requests that never started. While alive, Loam retries a failed terminal write using the already computed result and keeps the operation visible until publication. No recovery, replay, duplicate suppression or inferred stop record is promised after restart.
 
 ## 6. Concurrency and limits
 
