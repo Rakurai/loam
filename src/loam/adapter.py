@@ -1,12 +1,15 @@
 """Python values exchanged with installed loam.adapters factories."""
 
 from __future__ import annotations
+
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Protocol
-from .models import Diagnostic, Question, Subject, Method
+from typing import Any, Protocol
+
+from .models import Diagnostic, Method, Question, Subject
 
 type Object = dict[str, Any]
 type Bindings = dict[str, Path | list[Path]]

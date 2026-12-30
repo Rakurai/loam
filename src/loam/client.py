@@ -2,6 +2,7 @@
 
 import os
 from typing import Any
+
 import httpx
 
 DEFAULT_URL = "http://127.0.0.1:8771"
