@@ -55,3 +55,40 @@ r.summarize(o.rubric, "median", subs, ["a1", "a2", "a3"]).value   # 2.0
 PYTHONPATH=src pytest tests
 uv run ruff check src && uv run mypy src
 ```
+
+## Running the service
+
+Use Python 3.13 and install Loam with the chosen adapter. In a standalone
+checkout, `uv sync` installs Loam alone. The reader needs no running service.
+Use `uv run loam-serve` for loopback service. The default URL is
+`http://127.0.0.1:8771`. Set `LOAM_URL` consistently in the process and callers
+to use a different port. Start only one service for the same projects.
+
+`loam.client.Client()` uses async methods named in
+[Contract 3](docs/contracts/loam-service.md). Supply absolute project paths
+as strings and pass ordinary JSON dictionaries. The client raises
+`loam.client.Refused` with `.errors` for field corrections. HTTP clients can
+GET /status and POST the other call names with the same named arguments.
+
+```python
+from loam.client import Client
+
+async def active(project: str):
+    client = Client()
+    return await client.activity(project)
+```
+
+The service discovers factories via `loam.adapters`. See
+[Contract 2](docs/contracts/loam-adapter.md) and `src/loam/adapter.py`.
+Register a factory returning the adapter. Its describe result carries
+name, revision and artifact_name. A check_request method returns a list
+of field errors before acceptance. Call context.queued(True) during known
+target waits and context.queued(False) when ready to resume execution.
+
+Machine configuration lives under LOAM_HOME (default ~/.loam). Local
+commissions use ANTHROPIC_BASE_URL and LOAM_MODEL. Private SDK sessions,
+logs and the session index live under each project's .loam/agents directory.
+They may contain instructions, images and tool responses. Keep them private.
+Only set LOAM_FALLBACK_MODEL for an authorized Bedrock fallback after two
+unsuccessful local attempts. LOAM_LOCAL_SECONDS caps local attempts when set.
+Use `uv run ruff check src` and `uv run mypy src` before local merges.

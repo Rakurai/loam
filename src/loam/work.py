@@ -268,7 +268,7 @@ class Work(Job):
             spec = Assignment(
                 b.artifact,
                 b.controls,
-                bindings(self.root, run.inputs),
+                bindings(self.root, c.submission.inputs | run.inputs),
                 run.requested,
                 n,
                 path / "submitted",
@@ -278,9 +278,14 @@ class Work(Job):
                 p.mkdir(parents=True, exist_ok=True)
             ctx = self.context(record, [b.artifact], [path])
             self.ctx = ctx
-            if blockers:
+            ctx.inputs = spec.inputs
+            if blockers and any(
+                d.category in ("dependency", "infrastructure", "limit") for d in blockers
+            ):
                 run.diagnostics.extend(blockers)
             else:
+                if blockers:
+                    c.diagnostics.extend(blockers)
                 try:
                     res = await self.adapter.execute(ctx, spec, self)
                     run.limitation = res.limitation

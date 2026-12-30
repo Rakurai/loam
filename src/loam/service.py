@@ -7,6 +7,7 @@ from importlib.metadata import entry_points
 from pathlib import Path
 from urllib.parse import urlparse
 
+import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -75,7 +76,14 @@ async def invoke(call: str, d: dict):
             p.settings = d["settings"]
         if d.get("defaults") is not None:
             p.defaults = d["defaults"]
-        issues = load(p.adapter).check_request(call, d, p.settings)
+        issues = load(p.adapter).check_request(call, dict(d, settings=p.settings), p.settings)
+        if not p.name.strip():
+            issues.append({"field": "name", "message": "Provide a project name"})
+        for key in ("count", "samples"):
+            if key in p.defaults and (type(p.defaults[key]) is not int or p.defaults[key] < 1):
+                issues.append(
+                    {"field": f"defaults.{key}", "message": "Use a positive sample count"}
+                )
         if issues:
             raise Refused(issues)
         write(root, p)
@@ -114,7 +122,7 @@ async def post(call: str, request: Request):
         return jsonable_encoder(await invoke(call, await request.json()))
     except Refused as exc:
         return JSONResponse({"errors": exc.errors}, 422)
-    except (OSError, ReaderError, ValueError, TypeError, KeyError) as exc:
+    except (OSError, ReaderError, ValueError, TypeError, KeyError, httpx.HTTPError) as exc:
         return JSONResponse({"errors": [{"field": "request", "message": str(exc)}]}, 422)
 
 

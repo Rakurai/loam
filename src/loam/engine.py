@@ -14,7 +14,7 @@ from . import models as m
 from .adapter import Adapter, AgentAssignment, Context
 from .reader import Reader
 from .review import ReviewStore, error
-from .storage import now, uid, write
+from .storage import now, read_json, uid, write
 from .validation import validate
 
 type Item = m.Change | m.Run | m.Observation
@@ -53,8 +53,14 @@ class Engine:
                     or (not n and k != "correction_rounds")
                 ):
                     raise error(f"limits.defaults.{k}", "Outside effective limits")
+            if (
+                self.jobs
+                and v.get("capacity", self.limits()["capacity"]) != self.limits()["capacity"]
+            ):
+                raise error("limits.capacity", "Change capacity when the service is idle")
             self.settings["limits"] = v
-            self.slots.clear()
+            if not self.jobs:
+                self.slots.clear()
         if d.get("models"):
             self.settings["models"] = {
                 k: v
@@ -104,6 +110,8 @@ class Engine:
                 job.finish(item, "stopped")
                 if job.task:
                     job.task.cancel()
+            elif isinstance(item, m.Change) and target not in job.busy and job.task:
+                job.task.cancel()
             elif isinstance(item, m.Observation):
                 if not item.started_at:
                     job.finish(item, "stopped")
@@ -114,6 +122,23 @@ class Engine:
     def submit(self, r: Reader, a: Adapter, kind: str, request: dict, reviews: ReviewStore) -> dict:
         root = r.root
         known = {c.id: c for c in r.changes()}
+        if kind == "change" and isinstance(request, dict):
+            request = request.copy()
+            source = request.get("source")
+            parent = request.get("parent")
+            if (
+                isinstance(source, dict)
+                and source.get("kind") in ("import", "candidate")
+                and isinstance(source.get("handle"), str)
+            ):
+                capture = reviews.get(root, source["handle"], parent)
+                if capture.unresolved and not request.get("controls"):
+                    raise error("controls", "Confirm the proposed controls before submitting")
+                request.setdefault("controls", capture.controls)
+            elif isinstance(parent, str) and parent in known and "controls" not in request:
+                controls_path = known[parent].controls
+                if controls_path:
+                    request["controls"] = read_json(root / controls_path)
         d = validate(
             kind,
             request,
@@ -325,8 +350,12 @@ class Judge:
         from .agents import Facility
 
         j, o = self.job, self.item
-        async with j.slot(o.id, "agents_per_model", self.model):
+        model = j.models["judge"]
+        async with j.slot(o.id, "agents_per_model", model):
             j.guard(o)
-            return await Facility(j.root, o, self.model, j.limits, j.signals[o.id]).commission(
-                assignment
-            )
+            agent = Facility(j.root, o, model, j.limits, j.signals[o.id])
+            try:
+                return await agent.commission(assignment)
+            finally:
+                self.model = agent.model
+                j.active(o.id, True)
