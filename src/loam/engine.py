@@ -173,6 +173,7 @@ class Engine:
 
 class Job:
     dirty: asyncio.Event
+
     def __init__(self, engine: Engine, r: Reader, a: Adapter, primary: Item, limits: dict):
         self.engine, self.reader, self.adapter, self.primary, self.limits = (
             engine,

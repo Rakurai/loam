@@ -29,6 +29,8 @@ from claude_agent_sdk import (
 
 from .adapter import AgentAssignment, Validation
 from .models import Change, Diagnostic, Record, Usage
+from .reader import Reader
+from .storage import bindings
 
 FILE_TOOLS = {
     "Read": "file_path",
@@ -86,6 +88,8 @@ class Facility:
         allowed = [Path(p) for p in assignment.files]
         servers, dirs, guidance = _equipment(assignment.tools, edit=False)
         prompt = assignment.instructions
+        if allowed:
+            prompt += "\nFiles to examine using Read:\n" + "\n".join(map(str, allowed))
         if guidance:
             prompt += "\n\n" + "\n\n".join(guidance)
         out = await self._run(
@@ -127,6 +131,14 @@ class Facility:
         extra, dirs, guidance = _equipment(equipment, edit=True)
         servers.update(extra)
 
+        context_files = []
+        reader = Reader(self.root)
+        for cid in ([change.parent] if change.parent else []) + change.references:
+            source = reader.change(cid)
+            if source.artifact:
+                context_files.append(self.root / source.artifact)
+        for value in bindings(self.root, change.submission.inputs).values():
+            context_files.extend(value if isinstance(value, list) else [value])
         key = "builder"
         if objections and key in self._sessions:
             prompt = (
@@ -141,6 +153,9 @@ class Facility:
             sub = change.submission
             parts = [
                 "Edit the working candidate to satisfy the instruction.",
+                "Read-only parent, references and inputs: " + ", ".join(map(str, context_files))
+                if context_files
+                else "",
                 f"Instruction:\n{sub.source.get('instruction', '')}",
                 f"Context:\n{sub.context}" if sub.context else "",
                 f"Candidate: {candidate}\nControls file (JSON, edit it as nodes change): {cfile}",
@@ -160,7 +175,7 @@ class Facility:
             role="builder",
             prompt=prompt,
             schema=BUILDER_SCHEMA,
-            allowed=[candidate, cfile],
+            allowed=[candidate, cfile, *context_files],
             writable=[candidate, cfile],
             servers=servers,
             dirs=dirs,
@@ -182,16 +197,7 @@ class Facility:
         servers: dict[str, Any],
         dirs: list[Path],
     ) -> dict[str, Any]:
-        started = time.monotonic()
-        usage = Usage(role=role, model=self.model)
-        try:
-            return await self._attempts(
-                key, prompt, schema, allowed, writable, servers, dirs, usage
-            )
-        finally:
-            usage.elapsed_ms = (time.monotonic() - started) * 1000
-            usage.model = self.model
-            self.record.usage.append(usage)
+        return await self._attempts(key, prompt, schema, allowed, writable, servers, dirs, role)
 
     async def _attempts(
         self,
@@ -202,9 +208,11 @@ class Facility:
         writable: list[Path],
         servers: dict[str, Any],
         dirs: list[Path],
-        usage: Usage,
+        role: str,
     ) -> dict[str, Any]:
         while True:
+            started = time.monotonic()
+            usage = Usage(role=role, model=self.model)
             local = self._is_local()
             try:
                 if local and (secs := _seconds()):
@@ -223,9 +231,14 @@ class Facility:
                 self._local_failures += 1
                 if self._local_failures >= LOCAL_FAILURES:
                     self._fallback = True
+            finally:
+                usage.elapsed_ms = (time.monotonic() - started) * 1000
+                if local:
+                    usage.cost_usd = None
+                self.record.usage.append(usage)
 
     def _is_local(self) -> bool:
-        return bool(os.environ.get("ANTHROPIC_BASE_URL")) and not self._fallback
+        return not self._fallback
 
     async def _once(
         self,
@@ -243,19 +256,35 @@ class Facility:
         used = self._turns.get(key, 0)
         if cap is not None and used >= int(cap):
             raise AgentLimit(f"agent turn allowance of {cap} reached")
-        self._dir.mkdir(parents=True, exist_ok=True)
+        self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        config = self._dir / "config"
+        config.mkdir(exist_ok=True, mode=0o700)
+        cwd = self._dir / "sessions" / self.record.id
+        cwd.mkdir(exist_ok=True, parents=True)
         env: dict[str, str] = {}
         if self._fallback:
             env = {
                 "CLAUDE_CODE_USE_BEDROCK": "1",
                 "ANTHROPIC_BASE_URL": "",
-                "CLAUDE_CODE_SIMPLE": "",
+                "CLAUDE_CODE_SIMPLE": "1",
+                "ANTHROPIC_API_KEY": "",
+                "AWS_PROFILE": "default",
+                "AWS_REGION": "us-east-1",
+                "AWS_DEFAULT_REGION": "us-east-1",
             }
         elif local:
             env = {
                 "CLAUDE_CODE_SIMPLE": "1",
-                "ANTHROPIC_BASE_URL": os.environ.get("ANTHROPIC_BASE_URL", ""),
+                "ANTHROPIC_BASE_URL": os.environ.get("ANTHROPIC_BASE_URL", "http://localhost:1337"),
+                "ANTHROPIC_API_KEY": "local",
+                "CLAUDE_CODE_USE_BEDROCK": "",
             }
+        env.update(
+            CLAUDE_CONFIG_DIR=str(config),
+            CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
+            ENABLE_TOOL_SEARCH="false",
+            API_MAX_RETRIES="0",
+        )
         builtin = ["Read", "Glob", "Grep"] + (["Edit", "Write"] if writable else [])
         roots = [p.resolve() for p in allowed]
         write_roots = [p.resolve() for p in writable]
@@ -273,20 +302,21 @@ class Facility:
 
         opts = ClaudeAgentOptions(
             tools=builtin,
-            allowed_tools=[f"mcp__{n}" for n in servers],
+            allowed_tools=[f"mcp__{n}__*" for n in servers],
             mcp_servers=servers,
             strict_mcp_config=True,
             can_use_tool=permit,
             model=self.model,
             max_turns=None if cap is None else int(cap) - used,
             resume=self._sessions.get(key),
-            cwd=self._dir,
+            cwd=cwd,
+            settings=json.dumps({"cleanupPeriodDays": 36500}),
             add_dirs=[*dirs],
             env=env,
             output_format={"type": "json_schema", "schema": schema},
             setting_sources=[],
         )
-        log: list[Any] = []
+        log: list[Any] = [{"prompt": prompt}]
         result: ResultMessage | None = None
         async with ClaudeSDKClient(opts) as client:
             await client.query(prompt)
@@ -407,7 +437,7 @@ def _equipment(entries: list[Any], edit: bool) -> tuple[dict[str, Any], list[Pat
         effect = e.get("effect", "read")
         if effect == "queue" or (effect == "edit" and not edit):
             continue
-        payload = e.get("payload")
+        payload = e.get("payload", e)
         name = str(e.get("name", f"tool{len(servers)}"))
         if isinstance(payload, dict) and "command" in payload:
             servers[name] = payload
