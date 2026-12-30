@@ -19,7 +19,7 @@ The following are Python calls. Names express responsibilities. Calls that perfo
 | `check_request(kind, request, settings)` | Field-specific objections to an invalid submission before acceptance |
 | `prepare(source, basis?)` | Captured executable, proposed controls, companions, warnings and unresolved fields |
 | `editable_copy(artifact, companions, controls)` | An independently editable copy at the assigned destination, with any limitations |
-| `apply_edits(candidate, edits)` | Exact result in the working area or a rejection identifying the offending edit |
+| `apply_edits(candidate, edits, controls, changes?)` | Reconciled controls and diagnostics. Leave the working candidate unchanged on rejection and name the offending edit. |
 | `validate(candidate, basis, controls)` | Checks performed, checks deferred and actionable diagnostics |
 | `execute(assignment, report)` | One run’s submissions, samples, outputs, diagnostics and limitations |
 | `observe(questions, subjects, report)` | Typed answers or reasons for unavailability as they become known |
@@ -59,7 +59,8 @@ observe receives [Question] and [Evidence] and reports
            result: {value: Value} | {unavailable: string}, method: Answer.method)
 
 AgentAssignment = {role: string, instructions: string, files: [Path],
-                   tools: [Tool], result_schema: Object}
+                   tools: [Tool], result_schema: Object, system_prompt: string?,
+                   images: [(label: string, file: Path)]}
 AgentFacility.commission(AgentAssignment) -> result matching result_schema
 ~~~
 
@@ -74,7 +75,9 @@ AgentFacility.commission(AgentAssignment) -> result matching result_schema
 - Measurements and question templates with names, scopes, types, units, bounds, choices, parameters and required evidence. Identify measurement revisions when available.
 - Any domain limits. Loam supplies the applicable service and agent limits separately.
 
-`equipment` returns entries with a name, short purpose, one payload (tool server configuration, skill directory or guidance text) and an effect of `read`, `edit` or `queue`. These mean read only, edit an assigned working file or enqueue external work. Describe the actual exposed capabilities. A server exposing writes cannot be advertised as read only. Separate restricted configurations may appear as separate entries. Keep credentials out of public descriptions.
+`equipment` returns entries with a name, short purpose, one payload (tool server configuration, SDK plugin directory, guidance text or named template files with new-workflow guidance) and an effect of `read`, `edit` or `queue`. These mean read only, edit an assigned working file or enqueue external work. Describe the actual exposed capabilities. A server exposing writes cannot be advertised as read only. Separate restricted configurations may appear as separate entries. Keep credentials out of public descriptions.
+
+A `skill` value names a local SDK plugin directory with `skills/<name>/SKILL.md` files. In simple mode Loam exposes their descriptions and a read-only `load_skill(name)` tool. The `templates` map names local source files and `new_workflow` supplies introductory text. The builder uses editing entries and read-only tool servers. Other read guidance stays with its consumers.
 
 Consumers select entries directly. Studio can choose read-only node discovery, the builder can use editing guidance, and Optimus can use advice on sources of variation. No consumer needs another consumer’s installation or a mapping of roles to equipment. Live discovery of installed models and node definitions uses the configured project and explains missing access. Static declarations do not promise a particular resource is installed.
 
@@ -94,15 +97,15 @@ Use formatted API JSON as the executable. Accept API JSON, ordinary saves and pr
 
 ## 4. Constructing one change
 
-Loam establishes a private working copy of the parent or a fresh destination. References provide context only. Loam preserves the request separately from the working files.
+Loam establishes a private working copy of the parent or a fresh destination. References provide context and may supply a working copy without changing the parent. Loam preserves the request separately from the working files.
 
 | Source | Who writes the candidate |
 | --- | --- |
 | Import or complete candidate | Loam installs the reviewed capture unchanged. |
 | Exact edits | The adapter applies the declared edit format in order against the working copy. Reject unsupported or inapplicable edits without exposing a partial application as the requested result. |
-| Instruction | Loam commissions a builder with the instruction, context, basis, references, inputs, requested controls and selected adapter equipment. The builder edits the working files and returns a summary. |
+| Instruction | Loam commissions a builder with the instruction, context, basis, references, inputs, requested controls and selected adapter equipment. The builder submits one structured result with ordered `ops`, changed `controls` and a `summary`. When starting from scratch it can select a named template or reference with `start_from(name)`. An edit may start from a named reference. |
 
-1. The builder can invoke `validate` on its current files during editing. Loam also requires validation of the final candidate and effective controls before execution. Check the actual editable surface. Return independent objections together, with location, cause and any check requiring a live resource or execution.
+1. Loam applies a submitted edit through `apply_edits` and validates the candidate and effective controls before execution. For exact edits omit the changes argument. The adapter checks the supplied controls without reconciling them. For delegated work pass the current controls and an object of changes, possibly empty. The adapter reconciles the controls against the edited candidate and returns `(controls, diagnostics)`. On rejection return the original controls and preserve the previous file. A fresh model attempt restores both the candidate and controls, including absence of a candidate. A correction keeps applied edits and resumes the same session with the defects. Allow at most three submissions per validation sequence within the configured correction and work limits. Check the actual editable surface. Return independent objections together, with location, cause and any check requiring a live resource or execution.
 2. With no execution requested, successful validation completes construction. Otherwise Loam calls `execute` for the requested count. A usable first sample fixes the artifact and counts toward that total.
 3. Only an instruction permits correction. If validation or execution establishes a candidate defect before any completed sample, Loam may resume the same builder assignment within its limits. Return the objections, preserve context and validate each revision. An unavailable dependency, stop, exhausted allowance, unknown failure or poor score cannot authorize edits.
 4. While correction remains possible, keep execution evidence attributable to the candidate. If the builder changes it, Loam records the superseded attempt in ordered correction history with its cause, timing, usage and correction delta. Its files never enter the gallery. If retained, its execution becomes the construction run, even on failure. Never render the first sample again to establish a public run.
@@ -115,9 +118,9 @@ With an artifact and no known defect, complete construction and preserve the dia
 
 ### ComfyUI editing and controls
 
-comfy-opt accepts RFC 6902 JSON Patch against API JSON through an existing library. For example, [D](examples/comfy/changes/D/change.json) requests `[{"op":"replace","path":"/1/inputs/width","value":12}]`. No bespoke editor, domain edit language or YAML representation is required. A delegated builder may use ordinary focused file edits, patches, templates and node inspection. Prefer Artokun for available definitions, conversion, validation and guidance. Avoid requiring the agent to send or receive the full graph for a local edit.
+comfy-opt accepts RFC 6902 JSON Patch against API JSON through an existing library. For example, [D](examples/comfy/changes/D/change.json) requests `[{"op":"replace","path":"/1/inputs/width","value":12}]`. No bespoke editor, domain edit language or YAML representation is required. A delegated builder uses structured patches, templates and node inspection. Address randomness by workflow path. Preserve explicit choices, frozen values and image bindings. Default new sources to fixed and remove obsolete entries. Prefer Artokun for available definitions, conversion, validation and guidance. Send compact workflows inline. Offer read access to a large workflow instead.
 
-The control document describes randomness sources and their roles, targets, allowed policies and settings, frozen values and declared data inputs. Common constraints may come from the adapter declaration. Keep actual choices with the candidate. An import or publication requires review of unresolved sources. For an exact edit the supplied controls must fit the result. A delegated builder updates controls as nodes change, honoring explicit choices. Report a conflict if a shared source cannot vary independently of a locked value. A widget name alone cannot establish a source’s meaning.
+The control document describes randomness sources and their roles, targets, allowed policies and settings, frozen values and declared data inputs. Common constraints may come from the adapter declaration. Keep actual choices with the candidate. An import or publication requires review of unresolved sources. For an exact edit the supplied controls must fit the result. The adapter reconciles delegated control changes as nodes change, honoring explicit choices. Report a conflict if a shared source cannot vary independently of a locked value. A widget name alone cannot establish a source’s meaning.
 
 Resolve supplied image associations independently of basenames. Restore missing uploads from stable supplied inputs where possible. Otherwise identify the missing path. Changes to configuration or variation policy require a new change. Arbitrary loader rebinding and a catalogue of editable optimizer parameters are outside this contract.
 
@@ -125,7 +128,7 @@ Resolve supplied image associations independently of basenames. Restore missing 
 
 Loam uses the same commissioning facility for its builder and for assignments requested by an adapter. Supply a role label, instructions, relevant inputs, permitted tools and expected result. The role is an accounting label chosen by the requester. Loam has no fixed role registry. Loam selects configured models, handles credentials, bounds concurrent access and time, propagates stop and records usage once against the owning operation. Unknown counts stay unknown. A waiting renderer needs no active model slot.
 
-Favor tools that inspect only relevant material and write results mechanically. The builder edits the copy and submits a concise completion result. The standard judge returns answers keyed to the requested pairs. Neither assignment needs to generate a project record. Preparation, editable copy, exact application, validation and ComfyUI rendering require no agent. Studio’s own conversation remains independent.
+Favor tools that inspect only relevant material and write results mechanically. The builder edits the copy and submits a concise completion result. Assignments may include ordered image labels and local files. Loam attaches each label and image in order before the questions. The standard judge uses no tools and returns answers keyed to the requested pairs. Neither assignment needs to generate a project record. Preparation, editable copy, exact application, validation and ComfyUI rendering require no agent. Studio’s own conversation remains independent.
 
 ## 6. Execute and report
 

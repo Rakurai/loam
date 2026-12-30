@@ -1,15 +1,16 @@
 """Behavior through real Loam acceptance, scheduling, transcripts and disk records."""
 
 import asyncio
+import json
 
 import pytest
 from claude_agent_sdk import ResultMessage
 from fastapi.testclient import TestClient
 
-from loam import agents, service
+from loam import agents, builder, service
 from loam.adapter import ExecutionResult, Validation
 from loam.engine import Engine
-from loam.models import Project
+from loam.models import Diagnostic, Project
 from loam.reader import Reader
 from loam.review import ReviewStore
 from loam.storage import write
@@ -23,17 +24,31 @@ class Adapter:
         return []
 
     def equipment(self, settings):
-        return []
+        return [
+            {
+                "name": "starter",
+                "effect": "edit",
+                "templates": {"example": str(self.template)},
+                "new_workflow": "Begin from example",
+            }
+        ]
+
+    async def apply_edits(self, ctx, candidate, edits, controls, changes):
+        data = json.loads(candidate.read_text())
+        data["size"] = edits[0]["value"]
+        candidate.write_text(json.dumps(data))
+        return controls | changes, []
 
     async def validate(self, ctx, candidate, basis, controls):
         return Validation()
 
 
 class Builder:
-    """An SDK substitute. The builder corrects its malformed controls on resume."""
+    """An SDK substitute. Submit one edit and correct a renderer rejection on resume."""
 
     def __init__(self, options):
         self.resume = options.resume
+        self.options = options
 
     async def __aenter__(self):
         return self
@@ -42,13 +57,14 @@ class Builder:
         pass
 
     async def query(self, prompt):
+        assert self.options.tools == []
         if self.resume:
-            assert "controls file" in prompt
-            self.controls.write_text("{}")
-            self.candidate.write_text("corrected")
+            assert "unsupported size" in prompt
         else:
-            self.controls.write_text("{")
-            self.candidate.write_text("draft")
+            assert "Begin from example" in prompt
+            start = self.options.mcp_servers["loam"]["start_from"]
+            result = await start.handler({"name": "example"})
+            assert result["content"][0]["text"] == "{}"
 
     async def receive_response(self):
         yield ResultMessage(
@@ -59,7 +75,11 @@ class Builder:
             num_turns=1,
             session_id="builder",
             usage={"input_tokens": 3, "output_tokens": 1},
-            structured_output={"summary": "made a change"},
+            structured_output={
+                "summary": "made a change",
+                "ops": [{"op": "add", "path": "/size", "value": 336 if self.resume else 377}],
+                "controls": {"policy": "fixed"},
+            },
         )
 
 
@@ -68,6 +88,11 @@ def project(tmp_path, monkeypatch):
     write(tmp_path, Project(name="Test", adapter="test"))
     monkeypatch.delenv("LOAM_FALLBACK_MODEL", raising=False)
     monkeypatch.setattr(agents, "ClaudeSDKClient", Builder)
+    monkeypatch.setattr(
+        builder, "create_sdk_mcp_server", lambda name, tools: {t.name: t for t in tools}
+    )
+    Adapter.template = tmp_path / "example.json"
+    Adapter.template.write_text("{}")
     return Engine({}), Reader(tmp_path), ReviewStore(tmp_path / "reviews")
 
 
@@ -76,9 +101,6 @@ def start(project, adapter, **request):
     request["source"] = {"kind": "instruction", "instruction": "build"}
     cid = engine.submit(reader, adapter, "change", request, reviews)["id"]
     job = engine.jobs[reader.root, cid]
-    folder = reader.root / "changes" / cid / "artifact"
-    Builder.candidate = folder / "workflow.json"
-    Builder.controls = folder / "workflow.json.controls.json"
     return cid, job.task
 
 
@@ -86,6 +108,11 @@ def start(project, adapter, **request):
 async def test_one_correction_preserves_usage_and_cached_submission(project):
     class Cached(Adapter):
         async def execute(self, ctx, assignment, report):
+            if json.loads(assignment.artifact.read_text())["size"] == 377:
+                await report.finished(
+                    1, "failed", {}, [Diagnostic(category="candidate", message="unsupported size")]
+                )
+                return ExecutionResult()
             await report.submitted(1, {"seed": 12})
             await report.finished(1, "completed", {}, [])
             await report.submitted(2, {"seed": 12})
@@ -97,8 +124,9 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
     [change] = reader.changes()
     assert change.id == cid and change.outcome == "completed"
     [correction] = change.corrections
-    assert "controls file" in correction.cause.message
-    assert "+corrected" in correction.diff[0].patch
+    assert "unsupported size" in correction.cause.message
+    assert "336" in correction.diff[0].patch
+    assert json.loads((reader.root / change.controls).read_text())["policy"] == "fixed"
     assert [row.input_tokens for row in change.usage] == [3, 3]
     [run] = reader.runs(cid)
     assert run.limitation == "cached"

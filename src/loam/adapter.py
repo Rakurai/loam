@@ -22,6 +22,8 @@ class AgentAssignment:
     files: list[Path]
     tools: list[Any]
     result_schema: Object
+    system_prompt: str = ""
+    images: list[tuple[str, Path]] = field(default_factory=list)
 
 
 class AgentFacility(Protocol):
@@ -122,8 +124,13 @@ class Adapter(Protocol):
         self, ctx: Context, artifact: Path, companions: list[Companion], controls: Object
     ) -> list[str]: ...
     async def apply_edits(
-        self, ctx: Context, candidate: Path, edits: list[Object]
-    ) -> list[Diagnostic]: ...
+        self,
+        ctx: Context,
+        candidate: Path,
+        edits: list[Object],
+        controls: Object,
+        changes: Object | None = None,
+    ) -> tuple[Object, list[Diagnostic]]: ...
     async def validate(
         self, ctx: Context, candidate: Path, basis: Basis | None, controls: Object
     ) -> Validation: ...

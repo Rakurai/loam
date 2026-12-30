@@ -7,12 +7,15 @@ state: the caller bounds those and signals cancellation through ``stop``.
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import json
+import mimetypes
 import os
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,29 +28,51 @@ from claude_agent_sdk import (
     PermissionResultDeny,
     ResultError,
     ResultMessage,
-    create_sdk_mcp_server,
-    tool,
 )
 
-from .adapter import AgentAssignment, Validation
+from .adapter import AgentAssignment, Object
+from .builder import BUILDER_SCHEMA, BuilderPrompt
 from .models import Change, Diagnostic, Record, Usage
-from .reader import Reader
-from .skills import skill_tools
-from .storage import bindings
 
-FILE_TOOLS = {
-    "Read": "file_path",
-    "Edit": "file_path",
-    "Write": "file_path",
-    "Glob": "path",
-    "Grep": "path",
-}
 LOCAL_FAILURES = 2
-BUILDER_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {"summary": {"type": "string"}},
-    "required": ["summary"],
-}
+
+
+@dataclasses.dataclass
+class _Call:
+    role: str
+    key: str
+    prompt: str
+    system_prompt: str
+    schema: Object
+    allowed: list[Path]
+    servers: Object
+    images: list[tuple[str, Path]] = dataclasses.field(default_factory=list)
+    cwd: Path | None = None
+
+
+async def _message(call: _Call) -> AsyncIterator[Object]:
+    content: list[Object] = []
+    for label, path in call.images:
+        media_type = mimetypes.guess_type(path.name)[0] or "image/png"
+        content.extend(
+            [
+                {"type": "text", "text": label},
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": media_type,
+                        "data": base64.b64encode(path.read_bytes()).decode("ascii"),
+                    },
+                },
+            ]
+        )
+    content.append({"type": "text", "text": call.prompt})
+    yield {
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": None,
+    }
 
 
 class AgentError(Exception):
@@ -60,10 +85,6 @@ class AgentLimit(AgentError):
 
 class AgentInfrastructure(AgentError):
     """An external model or SDK process was unavailable."""
-
-
-class InvalidControls(Exception):
-    """A builder left an unreadable controls file."""
 
 
 class AgentStopped(AgentError):
@@ -96,142 +117,75 @@ class Facility:
     # -- public ------------------------------------------------------------
 
     async def commission(self, assignment: AgentAssignment) -> dict[str, Any]:
-        allowed = [Path(p) for p in assignment.files]
-        servers, _, guidance = _equipment(assignment.tools, edit=False)
         prompt = assignment.instructions
-        if allowed:
-            prompt += "\nFiles to examine using Read:\n" + "\n".join(map(str, allowed))
-        if guidance:
-            prompt += "\n\n" + "\n\n".join(guidance)
-        out = await self._run(
-            key=f"{assignment.role}-{uuid.uuid4().hex[:8]}",
-            role=assignment.role,
-            prompt=prompt,
-            schema=assignment.result_schema,
-            allowed=allowed,
-            writable=[],
-            servers=servers,
+        if assignment.files:
+            prompt += "\nFiles to examine using Read:\n" + "\n".join(map(str, assignment.files))
+        servers: Object = {}
+        for entry in assignment.tools:
+            if entry.get("effect", "read") != "read":
+                continue
+            payload = entry.get("payload", entry)
+            if "server" in payload:
+                servers[entry["name"]] = payload["server"]
+            elif "guidance" in payload:
+                prompt += "\n" + payload["guidance"]
+        call = _Call(
+            assignment.role,
+            f"{assignment.role}-{uuid.uuid4().hex[:8]}",
+            prompt,
+            assignment.system_prompt,
+            assignment.result_schema,
+            assignment.files,
+            servers,
+            assignment.images,
         )
-        return out
+        return await self._attempts(call)
 
     async def build(
         self,
         change: Change,
         candidate: Path,
-        controls: dict[str, Any],
-        equipment: list[dict[str, Any]],
-        validate: Callable[[], Awaitable[Validation]],
+        controls: Object,
+        equipment: list[Object],
         objections: list[Diagnostic],
-    ) -> str:
-        candidate = Path(candidate)
-        cfile = candidate.parent / f"{candidate.name}.controls.json"
-        cfile.write_text(json.dumps(controls, indent=2, sort_keys=True))
+    ) -> Object:
+        builder = BuilderPrompt(self.root, change, candidate, controls, equipment, objections)
+        # start_from is the only builder tool that can replace a file. A failed model
+        # attempt cannot advance the next attempt's file or effective controls.
+        original = candidate.read_bytes() if candidate.is_file() else None
+        initial_controls = deepcopy(controls)
 
-        async def check(_: dict[str, Any]) -> dict[str, Any]:
-            try:
-                _reload(cfile, controls)
-            except InvalidControls as exc:
-                return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
-            v = await validate()
-            return {"content": [{"type": "text", "text": _describe(v)}]}
+        def restore() -> None:
+            if original is None:
+                candidate.unlink(missing_ok=True)
+            else:
+                candidate.write_bytes(original)
+            controls.clear()
+            controls.update(deepcopy(initial_controls))
 
-        vtool = tool(
-            "validate",
-            "Validate the current candidate and controls files.",
-            {"type": "object", "properties": {}},
-        )(check)
-        servers, plugins, guidance = _equipment(equipment, edit=True)
-        servers["loam"] = create_sdk_mcp_server("loam", tools=[vtool, *skill_tools(plugins)])
-
-        context_files = []
-        reader = Reader(self.root)
-        for cid in ([change.parent] if change.parent else []) + change.references:
-            source = reader.change(cid)
-            if source.artifact:
-                context_files.append(self.root / source.artifact)
-        for value in bindings(self.root, change.submission.inputs).values():
-            context_files.extend(value if isinstance(value, list) else [value])
-        key = "builder"
-        if objections and key in self._sessions:
-            prompt = (
-                "Validation or execution found defects in the candidate. Correct them in the "
-                "same files, keep controls consistent, then call validate and reply with a "
-                "concise summary.\n\n"
-                + "\n".join(
-                    f"- [{d.category}] {d.message} {json.dumps(d.details)}" for d in objections
-                )
-            )
-        else:
-            sub = change.submission
-            parts = [
-                "Edit the working candidate to satisfy the instruction.",
-                "Read-only parent, references and inputs: " + ", ".join(map(str, context_files))
-                if context_files
-                else "",
-                f"Instruction:\n{sub.source.get('instruction', '')}",
-                f"Context:\n{sub.context}" if sub.context else "",
-                f"Candidate: {candidate}\nControls file (JSON, edit it as nodes change): {cfile}",
-                f"Requested controls:\n{json.dumps(sub.controls, indent=2)}"
-                if sub.controls
-                else "",
-                f"Current controls:\n{json.dumps(controls, indent=2)}",
-                *guidance,
-                (
-                    "Use the validate tool on your files before finishing. "
-                    "Return a concise summary of what you changed."
-                ),
-            ]
-            prompt = "\n\n".join(p for p in parts if p)
-        out = await self._run(
-            key=key,
-            role="builder",
-            prompt=prompt,
-            schema=BUILDER_SCHEMA,
-            allowed=[candidate, cfile, *context_files],
-            writable=[candidate, cfile],
-            servers=servers,
+        call = _Call(
+            "builder",
+            "builder",
+            builder.prompt,
+            builder.system_prompt,
+            BUILDER_SCHEMA,
+            builder.allowed,
+            builder.servers,
+            cwd=candidate.parent,
         )
-        _reload(cfile, controls)
-        return str(out.get("summary", ""))
+        return await self._attempts(call, restore)
 
-    # -- internals ---------------------------------------------------------
-
-    async def _run(
-        self,
-        *,
-        key: str,
-        role: str,
-        prompt: str,
-        schema: dict[str, Any],
-        allowed: list[Path],
-        writable: list[Path],
-        servers: dict[str, Any],
-    ) -> dict[str, Any]:
-        return await self._attempts(key, prompt, schema, allowed, writable, servers, role)
-
-    async def _attempts(
-        self,
-        key: str,
-        prompt: str,
-        schema: dict[str, Any],
-        allowed: list[Path],
-        writable: list[Path],
-        servers: dict[str, Any],
-        role: str,
-    ) -> dict[str, Any]:
+    async def _attempts(self, call: _Call, restore: Callable[[], None] | None = None) -> Object:
         while True:
             started = time.monotonic()
-            usage = Usage(role=role, model=self.model)
-            local = self._is_local()
+            usage = Usage(role=call.role, model=self.model)
+            local = not self._fallback
+            succeeded = False
             try:
-                if local and (secs := _seconds()):
-                    async with asyncio.timeout(secs):
-                        return await self._once(
-                            key, prompt, schema, allowed, writable, servers, usage, local
-                        )
-                return await self._once(
-                    key, prompt, schema, allowed, writable, servers, usage, local
-                )
+                async with asyncio.timeout(_seconds() if local else None):
+                    out = await self._once(call, usage)
+                    succeeded = True
+                    return out
             except (AgentStopped, AgentLimit):
                 raise
             except (AgentError, TimeoutError, ClaudeSDKError, ConnectionError) as exc:
@@ -255,21 +209,11 @@ class Facility:
                 if local:
                     usage.cost_usd = None
                 self.record.usage.append(usage)
+                if not succeeded and restore:
+                    restore()
 
-    def _is_local(self) -> bool:
-        return not self._fallback
-
-    async def _once(
-        self,
-        key: str,
-        prompt: str,
-        schema: dict[str, Any],
-        allowed: list[Path],
-        writable: list[Path],
-        servers: dict[str, Any],
-        usage: Usage,
-        local: bool,
-    ) -> dict[str, Any]:
+    async def _once(self, call: _Call, usage: Usage) -> Object:
+        key = call.key
         cap = self.limits.get("agent_turns")
         used = self._turns.get(key, 0)
         if cap is not None and used >= int(cap):
@@ -277,7 +221,7 @@ class Facility:
         self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         config = self._dir / "config"
         config.mkdir(exist_ok=True, mode=0o700)
-        cwd = self._dir / "sessions" / self.record.id
+        cwd = call.cwd or self._dir / "sessions" / self.record.id
         cwd.mkdir(exist_ok=True, parents=True)
         env: dict[str, str] = {}
         if self._fallback:
@@ -287,7 +231,7 @@ class Facility:
                 "CLAUDE_CODE_SIMPLE": "1",
                 "ANTHROPIC_API_KEY": "",
             }
-        elif local:
+        else:
             env = {
                 "CLAUDE_CODE_SIMPLE": "1",
                 "ANTHROPIC_BASE_URL": os.environ.get("ANTHROPIC_BASE_URL", "http://localhost:1337"),
@@ -301,25 +245,18 @@ class Facility:
             ENABLE_TOOL_SEARCH="false",
             API_MAX_RETRIES="0",
         )
-        builtin = ["Read", "Glob", "Grep"] + (["Edit", "Write"] if writable else [])
-        roots = [p.resolve() for p in allowed]
-        write_roots = [p.resolve() for p in writable]
+        readable = {p.resolve() for p in call.allowed}
 
-        async def permit(name: str, args: dict[str, Any], _ctx: Any) -> Any:
-            if name in FILE_TOOLS:
-                target = args.get(FILE_TOOLS[name])
-                if target is None and name in ("Glob", "Grep"):
-                    return PermissionResultDeny(message="Give an explicit path.")
-                path = Path(str(target)).resolve()
-                pool = write_roots if name in ("Edit", "Write") else roots
-                if not any(path == r or r in path.parents for r in pool):
-                    return PermissionResultDeny(message=f"{name} is not permitted on {path}.")
+        async def permit(name: str, args: Object, _ctx: Any) -> Any:
+            if name == "Read" and (cwd / str(args.get("file_path", ""))).resolve() not in readable:
+                return PermissionResultDeny(message="Read only the assigned file.")
             return PermissionResultAllow()
 
         opts = ClaudeAgentOptions(
-            tools=builtin,
-            allowed_tools=[f"mcp__{n}__*" for n in servers],
-            mcp_servers=servers,
+            tools=["Read"] if readable else [],
+            system_prompt=call.system_prompt or None,
+            allowed_tools=[f"mcp__{n}__*" for n in call.servers],
+            mcp_servers=call.servers,
             strict_mcp_config=True,
             can_use_tool=permit,
             model=self.model,
@@ -328,13 +265,19 @@ class Facility:
             cwd=cwd,
             settings=json.dumps({"cleanupPeriodDays": 36500}),
             env=env,
-            output_format={"type": "json_schema", "schema": schema},
+            output_format={"type": "json_schema", "schema": call.schema},
             setting_sources=[],
         )
-        log: list[Any] = [{"prompt": prompt}]
+        log: list[Any] = [
+            {
+                "prompt": call.prompt,
+                "system_prompt": call.system_prompt,
+                "images": [label for label, _ in call.images],
+            }
+        ]
         result: ResultMessage | None = None
         async with ClaudeSDKClient(opts) as client:
-            await client.query(prompt)
+            await client.query(_message(call) if call.images else call.prompt)
 
             async def watch() -> None:
                 await self.stop.wait()
@@ -418,55 +361,3 @@ def _seconds() -> float | None:
     except ValueError:
         return None
     return v if v > 0 else None
-
-
-def _reload(cfile: Path, controls: dict[str, Any]) -> None:
-    try:
-        data = json.loads(cfile.read_text())
-    except (OSError, ValueError) as exc:
-        raise InvalidControls("Repair the controls file. Expected a readable JSON object.") from exc
-    if not isinstance(data, dict):
-        raise InvalidControls("Repair the controls file. Expected a JSON object.")
-    controls.clear()
-    controls.update(data)
-
-
-def _describe(v: Validation) -> str:
-    lines = [f"checked: {', '.join(v.checked) or 'none'}"]
-    lines += [f"deferred: {d}" for d in v.deferred]
-    lines += [f"[{d.category}] {d.message} {json.dumps(d.details)}" for d in v.diagnostics]
-    if not v.diagnostics:
-        lines.append("no defects found")
-    return "\n".join(lines)
-
-
-def _equipment(entries: list[Any], edit: bool) -> tuple[dict[str, Any], list[Path], list[str]]:
-    """Split equipment into tool servers, skill directories and guidance text.
-
-    Queueing entries are never exposed; editing entries only when ``edit``.
-    """
-    servers: dict[str, Any] = {}
-    dirs: list[Path] = []
-    guidance: list[str] = []
-    for e in entries:
-        if not isinstance(e, dict):
-            continue
-        effect = e.get("effect", "read")
-        if effect == "queue" or (effect == "edit" and not edit):
-            continue
-        payload = e.get("payload", e)
-        name = str(e.get("name", f"tool{len(servers)}"))
-        if isinstance(payload, dict) and "command" in payload:
-            servers[name] = payload
-        elif isinstance(payload, dict) and "server" in payload:
-            servers[name] = payload["server"]
-        elif isinstance(payload, dict) and "skill" in payload:
-            dirs.append(Path(str(payload["skill"])))
-        elif isinstance(payload, dict) and "guidance" in payload:
-            guidance.append(f"{name}: {payload['guidance']}")
-        elif isinstance(payload, str) and payload.strip():
-            if "\n" not in payload and Path(payload).is_dir():
-                dirs.append(Path(payload))
-            else:
-                guidance.append(f"{name}: {payload}")
-    return servers, dirs, guidance

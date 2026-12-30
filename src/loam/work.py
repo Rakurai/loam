@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from . import models as m
 from .adapter import Assignment, Context, Validation
-from .agents import Facility, InvalidControls
+from .agents import Facility
 from .diagnostics import fault
 from .job import Item, Job, Judge
 from .scoring import score, subjects
@@ -101,7 +101,9 @@ class Work(Job):
         ctx = self.context(c, [b.artifact] if b else [], [candidate])
         ctx.inputs = bindings(self.root, sub.inputs)
         if sub.kind == "edits":
-            issues = await self.adapter.apply_edits(ctx, candidate, sub.source["edits"])
+            controls, issues = await self.adapter.apply_edits(
+                ctx, candidate, sub.source["edits"], controls
+            )
             if issues:
                 c.diagnostics.extend(issues)
                 self.finish(c, "failed")
@@ -118,10 +120,11 @@ class Work(Job):
 
         objections: list[m.Diagnostic] = []
         facility = None
+        submissions = 0
         for attempt in range(self.limits.get("correction_rounds", 0) + 1):
             self.guard(c)
             repair = sub.kind == "instruction" and attempt < self.limits.get("correction_rounds", 0)
-            invalid: m.Diagnostic | None = None
+            invalid: list[m.Diagnostic] = []
             if sub.kind == "instruction":
                 model = self.models["builder"]
                 facility = facility or Facility(
@@ -136,16 +139,33 @@ class Work(Job):
                 try:
                     async with self.slot(c.id, "agents_per_model", model):
                         self.guard(c)
-                        c.summary = await facility.build(
+                        result_edit = await facility.build(
                             c,
                             candidate,
                             controls,
                             self.adapter.equipment(ctx.settings),
-                            check,
                             objections,
                         )
-                except InvalidControls as exc:
-                    invalid = m.Diagnostic(category="candidate", message=str(exc))
+                    self.guard(c)
+                    submissions += 1
+                    c.summary = result_edit["summary"]
+                    if candidate.exists():
+                        controls, invalid = await self.adapter.apply_edits(
+                            ctx,
+                            candidate,
+                            result_edit.get("ops", []),
+                            controls,
+                            result_edit.get("controls", {}),
+                        )
+                    else:
+                        invalid = [
+                            m.Diagnostic(
+                                category="candidate",
+                                message="Call start_from before submitting a new workflow.",
+                            )
+                        ]
+                    for issue in invalid:
+                        issue.details["not_applied"] = True
                 finally:
                     self.active(c.id, True)
                     retain()
@@ -164,15 +184,16 @@ class Work(Job):
             self.guard(c)
             c.phase = "Validating"
             self.save(c)
-            result = Validation(diagnostics=[invalid]) if invalid else await check()
+            result = Validation(diagnostics=invalid) if invalid else await check()
             self.guard(c)
             objections = [x for x in result.diagnostics if x.category == "candidate"]
             if objections:
-                if repair:
+                if repair and submissions < 3:
                     continue
                 c.diagnostics.extend(result.diagnostics)
                 self.finish(c, "failed")
                 return
+            submissions = 0
             objections = await self.after_validation(c, result, repair)
             if not objections:
                 return
