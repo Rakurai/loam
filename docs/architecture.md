@@ -8,9 +8,13 @@ Each job owns its deadline, scoped stop signals and capacity accounting. A termi
 
 Work constructs the candidate and handles bounded builder correction. Each attempt records usage once on the change. A correction retains the preceding objection and candidate delta. A run report holds submissions until the first output or draw outcome establishes a sample. The first success fixes the change. Subsequent draws and scoring may continue. Stopping an execution leaves scoring active for retained subjects. Expiry ends attached work as well. Output scope derives from the canonical project directory and change ID, so moving or copying a project changes that scope.
 
-Logs identify operation IDs, causes, duration and unexpected failure sites without private exception arguments. Private SDK transcripts stay in the project. See the [setup instructions](../README.md) for configuration.
+Logs identify operation IDs, causes, duration and unexpected failure sites without private exception arguments. See the [setup instructions](../README.md) for configuration.
 
-The builder submits a structured patch and changed controls. Loam applies them through the adapter and validates the result. Validation defects and pre-success execution defects resume the same session. An unsuccessful model attempt restores the candidate and controls together. The SDK uses simple mode. Loam serves named skill files through a read-only tool and copies named templates or references on request. Commissioned judges can receive labelled images directly.
+The SDK keeps private transcripts under each project's `.loam/agents/config`. Loam appends one entry per attempt to `.loam/agents/index.jsonl`, including its owning record, usage position, assignment, system guidance, ordered image labels, outcome and SDK session ID. A failed start may have no ID. Corrections can share an ID. Existing archives remain in place. For offline inspection, launch a separate process with that project's config directory as `CLAUDE_CONFIG_DIR` and call `get_session_messages` with the recorded ID. This returns visible messages and tool results. The SDK transcript in `projects/` also contains metadata messages such as the full text of a loaded skill.
+
+Local token accounting assumes LM Studio includes cache hits in its input total. Bedrock reports uncached input, cache creation and cache reads separately. Loam records available counts and elapsed time without publishing dollar estimates. Historical costs remain readable.
+
+The builder submits a structured patch and changed controls. Loam applies them through the adapter and validates the result. Validation defects and pre-success execution defects resume the same session. An unsuccessful model attempt restores the candidate and controls together. The builder uses native SDK skills from the [adapter's local plugins](contracts/loam-adapter.md). It can copy a named template or reference on request. A large candidate enables SDK Read in its artifact directory. Adapter commissions keep simple mode and separate file assignments. The standard judge receives labelled images without tools.
 
 ## Project activity
 

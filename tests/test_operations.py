@@ -7,6 +7,7 @@ import pytest
 from claude_agent_sdk import (
     AssistantMessage,
     ResultMessage,
+    SystemMessage,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
@@ -66,7 +67,6 @@ class Builder:
         pass
 
     async def query(self, prompt):
-        assert self.options.tools[:1] == ["Read"]
         if self.resume:
             assert "unsupported size" in prompt
         else:
@@ -83,7 +83,8 @@ class Builder:
             is_error=False,
             num_turns=1,
             session_id="builder",
-            usage={"input_tokens": 3, "output_tokens": 1},
+            usage={"input_tokens": 3, "cache_read_input_tokens": 2, "output_tokens": 1},
+            total_cost_usd=0.5,
             structured_output={
                 "summary": "made a change",
                 "ops": [{"op": "add", "path": "/size", "value": 336 if self.resume else 377}],
@@ -103,6 +104,11 @@ def project(tmp_path, monkeypatch):
     Adapter.template = tmp_path / "example.json"
     Adapter.template.write_text("{}")
     return Engine({}), Reader(tmp_path), ReviewStore(tmp_path / "reviews")
+
+
+def attempts_for(reader, cid):
+    index = reader.root / ".loam" / "agents" / "index.jsonl"
+    return [item for item in map(json.loads, index.read_text().splitlines()) if item["record"] == cid]
 
 
 def start(project, adapter, **request):
@@ -137,6 +143,10 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
     assert "336" in correction.diff[0].patch
     assert json.loads((reader.root / change.controls).read_text())["policy"] == "fixed"
     assert [row.input_tokens for row in change.usage] == [3, 3]
+    assert all(row.cost_usd is None for row in change.usage)
+    initial, correction = attempts_for(reader, cid)
+    assert initial["session"] == correction["session"] == "builder"
+    assert correction["attempt"] == 2 and "unsupported size" in correction["prompt"]
     [run] = reader.runs(cid)
     assert run.limitation == "cached"
     [sample] = run.samples
@@ -219,6 +229,21 @@ async def test_stop_keeps_usage_from_the_last_agent_result(project, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_aborted_stream_retains_initialized_session(project, monkeypatch):
+    class LostConnection(Builder):
+        async def receive_response(self):
+            yield SystemMessage("init", {"session_id": "partial-session"})
+            raise ConnectionError
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", LostConnection)
+    _, reader, _ = project
+    cid, task = start(project, Adapter())
+    await task
+    [entry] = attempts_for(reader, cid)
+    assert entry["session"] == "partial-session" and entry["outcome"] == "failed"
+
+
+@pytest.mark.asyncio
 async def test_prose_json_after_skill_fails_with_diagnostic_and_usage(project, monkeypatch):
     engine, reader, _ = project
     plugin = reader.root / "plugin"
@@ -236,14 +261,21 @@ async def test_prose_json_after_skill_fails_with_diagnostic_and_usage(project, m
         async def query(self, prompt):
             await super().query(prompt)
             options = self.options
-            assert options.tools == ["Read", "Skill"] and options.skills == ["sizes:resize"]
+            assert options.tools == ["Skill"] and options.skills == ["sizes:resize"]
             assert options.plugins == [{"type": "local", "path": str(plugin)}]
             assert options.env["CLAUDE_CODE_SIMPLE"] == "" and options.can_use_tool is None
 
         async def receive_response(self):
             yield AssistantMessage(
-                [ToolUseBlock("skill-1", "Skill", {"skill": "sizes:resize"})], "m"
+                [
+                    ToolUseBlock("skill-1", "Skill", {"skill": "sizes:resize"}),
+                    ToolUseBlock("skill-2", "Skill", {"skill": "sizes:resize"}),
+                    ToolUseBlock("skill-3", "Skill", {"skill": "private-unknown"}),
+                ],
+                "m",
             )
+            yield UserMessage([ToolResultBlock("skill-2", "Unavailable", True)])
+            yield UserMessage([ToolResultBlock("skill-3", "Unrecognized", False)])
             yield UserMessage([ToolResultBlock("skill-1", "Body.", False)])
             async for message in super().receive_response():
                 message.result = json.dumps(message.structured_output)
@@ -283,6 +315,9 @@ async def test_failed_builder_attempt_restores_absent_candidate_before_retry(pro
     change = reader.change(cid)
     assert change.outcome == "completed" and not change.corrections
     assert len(change.usage) == 2
+    first, second = attempts_for(reader, cid)
+    assert first["session"] is None and first["outcome"] == "failed"
+    assert second["session"] == "builder" and second["outcome"] == "completed"
 
 
 @pytest.mark.asyncio
@@ -321,6 +356,9 @@ async def test_judge_gets_ordered_images_and_questions_without_tools(project, mo
     )
     assert [m.get("text") for m in messages] == ["Target", None, "Reference", None, "Compare"]
     assert [m["source"]["data"] for m in messages if m["type"] == "image"] == ["b25l", "dHdv"]
+    [entry] = attempts_for(reader, "o1")
+    assert entry["images"] == ["Target", "Reference"]
+    assert entry["system_prompt"] == "Judge visually"
 
 
 @pytest.mark.asyncio
@@ -453,14 +491,6 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
 
 @pytest.mark.asyncio
 async def test_live_roots_follow_correction_and_scoring_without_changing_stop(project, monkeypatch):
-    from claude_agent_sdk import (
-        AssistantMessage,
-        SystemMessage,
-        ToolResultBlock,
-        ToolUseBlock,
-        UserMessage,
-    )
-
     from loam.activity import Activity
 
     allow_reply = asyncio.Event()

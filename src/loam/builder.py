@@ -8,7 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from claude_agent_sdk import SdkPluginConfig, create_sdk_mcp_server, tool
+from claude_agent_sdk import SdkMcpTool, SdkPluginConfig, create_sdk_mcp_server, tool
 
 from .models import Change, Diagnostic, Inputs
 from .reader import Reader
@@ -59,11 +59,7 @@ def installed_skills(plugins: list[Path]) -> list[str]:
     names: list[str] = []
     for plugin in plugins:
         manifest = plugin / ".claude-plugin" / "plugin.json"
-        try:
-            name = json.loads(manifest.read_text()).get("name")
-        except (OSError, ValueError, AttributeError):
-            name = None
-        prefix = name if isinstance(name, str) and name else plugin.name
+        prefix = json.loads(manifest.read_text())["name"]
         for file in sorted((plugin / "skills").glob("*/SKILL.md")):
             if file.parent.name != "new-workflow":
                 names.append(f"{prefix}:{file.parent.name}")
@@ -121,7 +117,7 @@ class BuilderPrompt:
         names = [*(self._templates if is_new else ()), *self._references]
         self.plugins: list[SdkPluginConfig] = [{"type": "local", "path": str(p)} for p in plugins]
         self.skills: list[str] = installed_skills(plugins)
-        tools: list[Any] = []
+        tools: list[SdkMcpTool[Any]] = []
         if names:
             tools.append(self._start_from_tool(names))
         if self._references:
@@ -132,7 +128,7 @@ class BuilderPrompt:
         has_candidate = self._candidate.is_file() and self._candidate.stat().st_size > 0
         text = self._candidate.read_text() if has_candidate else ""
         text = _compact(text) if text else ""
-        large = len(text) > LARGE
+        self.large = len(text) > LARGE
         self.servers: dict[str, Any] = servers
         self.images: list[tuple[str, Path]] = (
             [] if objections else _images(self._root, change.submission.inputs)
@@ -141,7 +137,7 @@ class BuilderPrompt:
         self.prompt: str = (
             _correction(objections)
             if objections
-            else self._assignment(change, is_new, new_workflow, text, large, must_keep)
+            else self._assignment(change, is_new, new_workflow, text, must_keep)
         )
 
     def _assignment(
@@ -150,13 +146,12 @@ class BuilderPrompt:
         is_new: bool,
         new_workflow: str,
         text: str,
-        large: bool,
         must_keep: dict[str, Any],
     ) -> str:
         sub = change.submission
         workflow = (
             f"{self._candidate.name}: read it with Read ({self._candidate.name})"
-            if large
+            if self.large
             else f"{self._candidate.name}: {text}"
             if text
             else ""
@@ -185,7 +180,7 @@ class BuilderPrompt:
         message = "\n".join(line for line in lines if line.strip() and not line.endswith(": "))
         return f"{new_workflow}\n\n{message}" if is_new and new_workflow else message
 
-    def _start_from_tool(self, names: list[str]) -> Any:
+    def _start_from_tool(self, names: list[str]) -> SdkMcpTool[Any]:
         @tool(
             "start_from",
             "Copy a template or referenced change's workflow over the candidate and return it.",
@@ -218,7 +213,7 @@ class BuilderPrompt:
 
         return start_from
 
-    def _read_reference_tool(self) -> Any:
+    def _read_reference_tool(self) -> SdkMcpTool[Any]:
         @tool(
             "read_reference",
             "Return a referenced change's workflow without changing the candidate or controls.",

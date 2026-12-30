@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -31,7 +31,6 @@ from claude_agent_sdk import (
     PermissionResultDeny,
     ResultError,
     ResultMessage,
-    SdkPluginConfig,
     SystemMessage,
     ThinkingConfig,
     ToolResultBlock,
@@ -73,16 +72,14 @@ class _Call:
     servers: Object
     images: list[tuple[str, Path]] = dataclasses.field(default_factory=list)
     cwd: Path | None = None
-    builder: bool = False
-    plugins: list[SdkPluginConfig] = dataclasses.field(default_factory=list)
-    skills: list[str] = dataclasses.field(default_factory=list)
+    builder: BuilderPrompt | None = None
 
 
 @dataclasses.dataclass
 class _Attempt:
     usage: Usage
     session: str | None = None
-    outcome: str = "failed"
+    outcome: Literal["completed", "stopped", "limit", "failed"] = "failed"
 
 
 async def _message(call: _Call) -> AsyncIterator[Object]:
@@ -235,9 +232,7 @@ class Facility:
             builder.servers,
             images=builder.images,
             cwd=candidate.parent,
-            builder=True,
-            plugins=builder.plugins,
-            skills=builder.skills,
+            builder=builder,
         )
         return await self._attempts(call, restore)
 
@@ -312,28 +307,28 @@ class Facility:
             env = {
                 "CLAUDE_CODE_USE_BEDROCK": "1",
                 "ANTHROPIC_BASE_URL": "",
-                "CLAUDE_CODE_SIMPLE": "1",
                 "ANTHROPIC_API_KEY": "",
             }
         else:
             env = {
-                "CLAUDE_CODE_SIMPLE": "1",
                 "ANTHROPIC_BASE_URL": os.environ.get("ANTHROPIC_BASE_URL", "http://localhost:1337"),
                 "ANTHROPIC_API_KEY": "local",
                 "CLAUDE_CODE_USE_BEDROCK": "",
             }
         env.update(
+            CLAUDE_CODE_SIMPLE="" if call.builder else "1",
             CLAUDE_CONFIG_DIR=str(config),
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
             ENABLE_TOOL_SEARCH="false",
             API_MAX_RETRIES="0",
         )
-        # Commissioned work reads only its assigned files; the builder uses SDK defaults.
+        # Builder reads use SDK defaults. Separate commissions may name external files.
         readable = {p.resolve() for p in call.allowed}
-        if call.builder:
-            # Native skill discovery needs the full CLI, not simple mode.
-            env["CLAUDE_CODE_SIMPLE"] = ""
+        builtins = ["Read"] if readable or (call.builder and call.builder.large) else []
+        skills = call.builder.skills if call.builder else []
+        if skills:
+            builtins.append("Skill")
 
         async def permit(name: str, args: Object, _ctx: Any) -> Any:
             if name == "Read" and (cwd / str(args.get("file_path", ""))).resolve() not in readable:
@@ -344,12 +339,9 @@ class Facility:
         opts = ClaudeAgentOptions(
             thinking=thinking,
             effort=effort,
-            tools=[
-                *(["Read"] if readable or call.builder else []),
-                *(["Skill"] if call.skills else []),
-            ],
-            plugins=call.plugins,
-            skills=call.skills,
+            tools=builtins,
+            plugins=call.builder.plugins if call.builder else [],
+            skills=skills,
             system_prompt=call.system_prompt or None,
             allowed_tools=[f"mcp__{n}__*" for n in call.servers],
             mcp_servers=call.servers,
@@ -370,11 +362,7 @@ class Facility:
 
             self.report("model_request", "Awaiting model response")
             tools: set[str] = set()
-            known = {"StructuredOutput"}
-            if readable or call.builder:
-                known.add("Read")
-            if call.skills:
-                known.add("Skill")
+            known = {"StructuredOutput", *builtins}
             loading: dict[str, str] = {}
             prefixes = tuple(f"mcp__{server}__" for server in call.servers)
 
@@ -402,7 +390,7 @@ class Facility:
                             if isinstance(block, ToolUseBlock):
                                 tools.add(block.id)
                                 wanted = block.input.get("skill")
-                                if block.name == "Skill" and wanted in call.skills:
+                                if block.name == "Skill" and wanted in skills:
                                     loading[block.id] = wanted
                                 label = "Unavailable tool requested"
                                 if block.name in known:
