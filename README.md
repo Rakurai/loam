@@ -91,3 +91,12 @@ They may contain instructions, images and tool responses. Keep them private.
 Only set LOAM_FALLBACK_MODEL for an authorized Bedrock fallback after two
 unsuccessful local attempts. Supply the region and profile via the normal AWS environment. LOAM_LOCAL_SECONDS caps local attempts when set.
 Use `uv run ruff check src` and `uv run mypy src` before local merges.
+
+## Optional reasoning settings
+
+Set `LOAM_BUILDER_THINKING` and `LOAM_BUILDER_EFFORT` for the builder,
+or `LOAM_JUDGE_THINKING` and `LOAM_JUDGE_EFFORT` for the image judge.
+Thinking takes an SDK JSON object such as `{"type":"disabled"}` or
+`{"type":"enabled","budget_tokens":2048}`. Effort takes an SDK level name
+such as `low` or `high`. All four are unset by default. The model server
+determines whether the settings take effect.

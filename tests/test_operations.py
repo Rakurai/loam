@@ -256,7 +256,7 @@ async def test_judge_gets_ordered_images_and_questions_without_tools(project, mo
     facility = agents.Facility(reader.root, observation, "judge", {}, asyncio.Event())
     await facility.commission(
         AgentAssignment(
-            "judge",
+            "image-judge",
             "Compare",
             [],
             [],
@@ -291,3 +291,43 @@ async def test_missing_dependency_is_retained_and_not_sent_for_correction(projec
     change = reader.change(cid)
     assert change.outcome == "completed" and len(change.corrections) == 1
     assert [d.category for d in change.diagnostics] == ["dependency"]
+
+
+@pytest.mark.asyncio
+async def test_reasoning_settings_are_optional_and_role_specific(project, monkeypatch):
+    from loam.adapter import AgentAssignment
+    from loam.models import Adapter as Identity
+    from loam.models import Observation
+    from loam.storage import now
+
+    options = []
+
+    class Capture(Builder):
+        async def query(self, prompt):
+            options.append((self.options.thinking, self.options.effort))
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Capture)
+    _, reader, _ = project
+    record = Observation(id="o1", adapter=Identity(name="example"), accepted_at=now())
+    facility = agents.Facility(reader.root, record, "model", {}, asyncio.Event())
+    for key in (
+        "LOAM_BUILDER_THINKING",
+        "LOAM_BUILDER_EFFORT",
+        "LOAM_JUDGE_THINKING",
+        "LOAM_JUDGE_EFFORT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    for role in ("builder", "image-judge"):
+        await facility.commission(AgentAssignment(role, "task", [], [], {}))
+    monkeypatch.setenv("LOAM_BUILDER_THINKING", '{"type":"enabled","budget_tokens":2048}')
+    monkeypatch.setenv("LOAM_BUILDER_EFFORT", "high")
+    monkeypatch.setenv("LOAM_JUDGE_THINKING", '{"type":"disabled"}')
+    monkeypatch.setenv("LOAM_JUDGE_EFFORT", "low")
+    for role in ("builder", "image-judge"):
+        await facility.commission(AgentAssignment(role, "task", [], [], {}))
+    assert options == [
+        (None, None),
+        (None, None),
+        ({"type": "enabled", "budget_tokens": 2048}, "high"),
+        ({"type": "disabled"}, "low"),
+    ]

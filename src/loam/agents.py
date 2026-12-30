@@ -24,17 +24,34 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
     ClaudeSDKError,
+    EffortLevel,
     PermissionResultAllow,
     PermissionResultDeny,
     ResultError,
     ResultMessage,
+    ThinkingConfig,
 )
+from pydantic import TypeAdapter
 
 from .adapter import AgentAssignment, Object
 from .builder import BUILDER_SCHEMA, BuilderPrompt
 from .models import Change, Diagnostic, Record, Usage
 
 LOCAL_FAILURES = 2
+_THINKING = TypeAdapter(ThinkingConfig)
+_EFFORT = TypeAdapter(EffortLevel)
+
+
+def _reasoning(role: str) -> tuple[ThinkingConfig | None, EffortLevel | None]:
+    prefix = {"builder": "LOAM_BUILDER", "image-judge": "LOAM_JUDGE"}.get(role)
+    if not prefix:
+        return None, None
+    thinking = os.getenv(f"{prefix}_THINKING")
+    effort = os.getenv(f"{prefix}_EFFORT")
+    return (
+        _THINKING.validate_json(thinking, strict=True) if thinking else None,
+        _EFFORT.validate_python(effort) if effort else None,
+    )
 
 
 @dataclasses.dataclass
@@ -252,7 +269,10 @@ class Facility:
                 return PermissionResultDeny(message="Read only the assigned file.")
             return PermissionResultAllow()
 
+        thinking, effort = _reasoning(call.role)
         opts = ClaudeAgentOptions(
+            thinking=thinking,
+            effort=effort,
             tools=["Read"] if readable else [],
             system_prompt=call.system_prompt or None,
             allowed_tools=[f"mcp__{n}__*" for n in call.servers],
