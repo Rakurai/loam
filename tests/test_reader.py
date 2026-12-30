@@ -64,6 +64,24 @@ def test_runs_and_files(comfy: Reader):
     assert f.missing == [] and f.unrecorded == []
 
 
+def test_submitted_file_uses_recorded_name_in_owning_run(comfy: Reader):
+    run = comfy.run("r2")
+    directory = comfy.root / "changes/E/runs/r2"
+    with pytest.raises(ReaderError, match="no submitted file"):
+        comfy.submitted_file("s2")
+    run.samples[0].submitted = {"file": "actual.json"}
+    (directory / "run.json").write_text(run.model_dump_json())
+    assert not comfy.submitted_file("s2").present
+    (directory / "submitted").mkdir(exist_ok=True)
+    path = directory / "submitted/actual.json"
+    path.write_text("{}")
+    assert Path(comfy.submitted_file("s2").absolute) == path
+    run.samples[0].submitted = {"file": "../run.json"}
+    (directory / "run.json").write_text(run.model_dump_json())
+    with pytest.raises(ReaderError, match="invalid submitted filename"):
+        comfy.submitted_file("s2")
+
+
 def test_file_presence(comfy: Reader):
     png = comfy.root / "changes/E/runs/r2/outputs/card_00001_.png"
     moved = png.with_name("other.png")

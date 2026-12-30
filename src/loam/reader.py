@@ -51,6 +51,10 @@ class ReaderError(Exception):
         self.path = path
 
 
+def _component(value: str) -> bool:
+    return value not in ("", ".", "..") and not any(c in value for c in ("/", "\\", "\0"))
+
+
 def _ts(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
@@ -307,6 +311,19 @@ class Reader:
 
     def output(self, id: str) -> Output:
         return next(o for o in self.output_run(id).outputs if o.id == id)
+
+    def submitted_file(self, sample_id: str) -> Resolved:
+        """Locate an explicitly recorded submission in its owning run."""
+        run = self.sample_run(sample_id)
+        sample = next(s for s in run.samples if s.id == sample_id)
+        name = sample.submitted.get("file")
+        if name is None:
+            raise ReaderError("missing_file", "no submitted file recorded", id=sample_id)
+        if not isinstance(name, str) or not _component(name):
+            raise ReaderError("invalid_record", "invalid submitted filename", id=sample_id)
+        return self.resolve(
+            f"changes/{self._safe(run.change)}/runs/{self._safe(run.id)}/submitted/{name}"
+        )
 
     def resolve(self, path: str) -> Resolved:
         p = PurePosixPath(path)
@@ -572,6 +589,6 @@ class Reader:
 
     @staticmethod
     def _safe(id: str) -> str:
-        if not id or "/" in id or "\\" in id or id in (".", ".."):
+        if not _component(id):
             raise ReaderError("unknown_id", "not a safe path component", id=id)
         return id
