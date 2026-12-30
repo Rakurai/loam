@@ -1,9 +1,10 @@
 """Service-owned reviews. One handle retains one independently captured candidate."""
 
 import asyncio
+import shutil
 from pathlib import Path
 
-from .adapter import Adapter, Companion, Context, Prepared
+from .adapter import Adapter, Companion, Context, Object, Prepared
 from .client import Refused
 from .models import Change
 from .models import Companion as SavedCompanion
@@ -21,14 +22,14 @@ class ReviewStore:
         self.handles: dict[tuple[Path, str], tuple[str | None, Prepared]] = {}
 
     async def prepare(
-        self, root: Path, adapter: Adapter, settings: dict, source: dict, parent: Change | None
-    ) -> dict:
+        self, root: Path, adapter: Adapter, settings: Object, source: Object, parent: Change | None
+    ) -> Object:
         b = basis(root, parent)
         handle = uid()
         folder = self.directory / handle
         folder.mkdir(parents=True)
         if "submission_of" in source:
-            c = Reader(root).change(source["submission_of"])
+            c = Reader(root, snapshot=True).change(source["submission_of"])
             saved = c.submission.source.get("path")
             if not saved or not (root / saved).exists():
                 raise error("source.submission_of", "Missing captured source")
@@ -67,15 +68,19 @@ class ReviewStore:
             raise error("source.handle", "Review again for this project and parent")
         return capture[1]
 
-    def discard(self, root: Path, handle: str) -> dict:
-        import shutil
-
-        if not self.handles.pop((root, handle), None):
+    def discard(self, root: Path, handle: str) -> Object:
+        if (root, handle) not in self.handles:
             raise error("handle", "Unknown preparation")
-        shutil.rmtree(self.directory / handle, ignore_errors=True)
+        self.consume(root, handle)
         return {}
 
-    def consume(self, root: Path, handle: str, change: Change) -> None:
+    def consume(self, root: Path, handle: str) -> None:
+        """Release a capture once its change record is durable."""
+        self.handles.pop((root, handle), None)
+        shutil.rmtree(self.directory / handle, ignore_errors=True)
+
+    def stage(self, root: Path, handle: str, change: Change) -> None:
+        """Copy the capture into the change; the handle stays valid until consume."""
         prepared = self.get(root, handle, change.parent)
         assert prepared.artifact
         folder = root / "changes" / change.id / "companions"
@@ -88,11 +93,10 @@ class ReviewStore:
             change.companions.append(
                 SavedCompanion(role=c.role, path=str(target.relative_to(root)))
             )
-        self.discard(root, handle)
 
     async def editable_copy(
-        self, root: Path, adapter: Adapter, settings: dict, change: Change, destination: Path
-    ) -> dict:
+        self, root: Path, adapter: Adapter, settings: Object, change: Change, destination: Path
+    ) -> Object:
         if not change.ended_at or not change.artifact:
             raise error("change", "An ended change with artifact is required")
         if destination.exists():
