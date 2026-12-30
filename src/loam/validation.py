@@ -633,6 +633,7 @@ def validate(
     limits: dict[str, Any],
     known: dict[str, Change],
     runs: list[Run],
+    review_controls: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return the cleaned request for ``kind`` or raise ``Refused`` with all field errors.
 
@@ -653,7 +654,10 @@ def validate(
         cleaned = _observe(request, limits, runs, errors)
 
     if not errors:
-        for item in adapter.check_request(kind, copy.deepcopy(cleaned), settings):
+        check = copy.deepcopy(cleaned)
+        if review_controls is not None:
+            check["review_controls"] = review_controls
+        for item in adapter.check_request(kind, check, settings):
             field = str(item.get("field") or "request")
             _err(errors, field, str(item.get("message", "")))
     if errors:

@@ -122,6 +122,7 @@ class Engine:
     def submit(self, r: Reader, a: Adapter, kind: str, request: dict, reviews: ReviewStore) -> dict:
         root = r.root
         known = {c.id: c for c in r.changes()}
+        review_controls = None
         if kind == "change" and isinstance(request, dict):
             request = request.copy()
             source = request.get("source")
@@ -134,6 +135,7 @@ class Engine:
                 capture = reviews.get(root, source["handle"], parent)
                 if capture.unresolved and not request.get("controls"):
                     raise error("controls", "Confirm the proposed controls before submitting")
+                review_controls = capture.controls
                 request.setdefault("controls", capture.controls)
             elif isinstance(parent, str) and parent in known and "controls" not in request:
                 controls_path = known[parent].controls
@@ -148,7 +150,8 @@ class Engine:
             r.project.defaults,
             self.limits(),
             known,
-            [x for c in known for x in r.runs(c)],
+            [x for c in known for x in r.runs(c)] if kind == "observe" else [],
+            review_controls,
         )
         identity = m.Adapter(name=r.project.adapter, revision=a.describe()["revision"])
         common: dict[str, Any] = {
