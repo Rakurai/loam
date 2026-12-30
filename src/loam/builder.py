@@ -63,6 +63,7 @@ class BuilderPrompt:
         controls: dict[str, Any],
         equipment: list[dict[str, Any]],
         objections: list[Diagnostic],
+        must_keep: dict[str, Any],
     ) -> None:
         self._root = Path(root)
         self._candidate = Path(candidate)
@@ -123,11 +124,17 @@ class BuilderPrompt:
         self.prompt: str = (
             _correction(objections)
             if objections
-            else self._assignment(change, is_new, new_workflow, text, large)
+            else self._assignment(change, is_new, new_workflow, text, large, must_keep)
         )
 
     def _assignment(
-        self, change: Change, is_new: bool, new_workflow: str, text: str, large: bool
+        self,
+        change: Change,
+        is_new: bool,
+        new_workflow: str,
+        text: str,
+        large: bool,
+        must_keep: dict[str, Any],
     ) -> str:
         sub = change.submission
         workflow = (
@@ -137,6 +144,16 @@ class BuilderPrompt:
             if text
             else ""
         )
+        # Keep the adapter's protected rows visible exactly once.
+        editable = self._controls.copy()
+        for key, locked in must_keep.items():
+            current = editable.get(key)
+            if current == locked:
+                editable.pop(key, None)
+            elif isinstance(current, list) and isinstance(locked, list):
+                editable[key] = [v for v in current if v not in locked]
+                if not editable[key]:
+                    editable.pop(key)
         lines = [
             f"Task: {'new' if is_new else 'edit'}",
             f"Instruction: {sub.source.get('instruction', '')}",
@@ -144,9 +161,8 @@ class BuilderPrompt:
             f"Images: {', '.join(sub.inputs)}",
             f"References: {'; '.join(self._describe(r) for r in self._references)}",
             "",
-            f"Controls: {json.dumps(self._controls, separators=(',', ':'))}"
-            if self._controls
-            else "",
+            f"Must keep: {json.dumps(must_keep, separators=(',', ':'))}" if must_keep else "",
+            f"Controls: {json.dumps(editable, separators=(',', ':'))}" if editable else "",
             workflow,
         ]
         message = "\n".join(line for line in lines if line.strip() and not line.endswith(": "))

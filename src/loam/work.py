@@ -144,6 +144,7 @@ class Work(Job):
                             candidate,
                             controls,
                             self.adapter.equipment(ctx.settings),
+                            self.adapter.must_keep(sub.controls, b),
                             objections,
                         )
                     self.guard(c)

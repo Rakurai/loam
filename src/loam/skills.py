@@ -16,6 +16,8 @@ def skill_tools(plugins: list[Path]) -> list[SdkMcpTool[Any]]:
                 k: v.strip() for k, _, v in (line.partition(":") for line in front.splitlines())
             }
             name = fields.get("name", file.parent.name)
+            if name == "new-workflow":
+                continue
             descriptions.append(f"{name}: {fields.get('description', '')}")
             skills[name] = body.strip()
     if not skills:

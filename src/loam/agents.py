@@ -164,9 +164,12 @@ class Facility:
         candidate: Path,
         controls: Object,
         equipment: list[Object],
+        must_keep: Object,
         objections: list[Diagnostic],
     ) -> Object:
-        builder = BuilderPrompt(self.root, change, candidate, controls, equipment, objections)
+        builder = BuilderPrompt(
+            self.root, change, candidate, controls, equipment, objections, must_keep
+        )
         # start_from is the only builder tool that can replace a file. A failed model
         # attempt cannot advance the next attempt's file or effective controls.
         original = candidate.read_bytes() if candidate.is_file() else None

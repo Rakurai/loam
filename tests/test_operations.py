@@ -20,6 +20,9 @@ class Adapter:
     def describe(self):
         return {"revision": "1"}
 
+    def must_keep(self, requested, basis):
+        return {}
+
     def check_request(self, kind, request, settings):
         return []
 
@@ -361,11 +364,16 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
             label, content, task = message["message"]["content"]
             assert "photo.png" in label["text"] and content["source"]["data"] == "cGhvdG8="
             assert "ref1: Red kite" in task["text"] and ref not in task["text"]
+            assert 'Must keep: {"original":true}' in task["text"]
+            assert 'Controls: {"policy":"fixed"}' in task["text"]
             read = self.options.mcp_servers["loam"]["read_reference"]
             response = await read.handler({"name": "ref1"})
             assert json.loads(response["content"][0]["text"])["color"] == "red"
 
     class Edit(Adapter):
+        def must_keep(self, requested, basis):
+            return {"original": basis.controls["original"]}
+
         def equipment(self, settings):
             return [{"effect": "edit", "controls_schema": schema}]
 

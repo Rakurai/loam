@@ -16,6 +16,7 @@ The following are Python calls. Names express responsibilities. Calls that perfo
 | --- | --- |
 | `describe()` | Identity, supported operations and declarations for review and validation |
 | `equipment(settings)` | A plain list of resources configured for this project |
+| `must_keep(requested, basis?)` | Protected control entries for the builder assignment, or an empty object |
 | `check_request(kind, request, settings)` | Field-specific objections to an invalid submission before acceptance |
 | `prepare(source, basis?)` | Captured executable, proposed controls, companions, warnings and unresolved fields |
 | `editable_copy(artifact, companions, controls)` | An independently editable copy at the assigned destination, with any limitations |
@@ -78,7 +79,7 @@ AgentFacility.commission(AgentAssignment) -> result matching result_schema
 
 `equipment` returns entries with a name, short purpose, one payload (tool server configuration, SDK plugin directory, guidance text or named template files with new-workflow guidance) and an effect of `read`, `edit` or `queue`. These mean read only, edit an assigned working file or enqueue external work. Describe the actual exposed capabilities. A server exposing writes cannot be advertised as read only. Separate restricted configurations may appear as separate entries. Keep credentials out of public descriptions.
 
-A `skill` value names a local SDK plugin directory with `skills/<name>/SKILL.md` files. In simple mode Loam exposes their descriptions and a read-only `load_skill(name)` tool. The `templates` map names local source files and `new_workflow` supplies introductory text. An editing entry may supply `controls_schema`, a JSON Schema object for the changed controls in the structured builder result. The builder uses editing entries and read-only tool servers. Other read guidance stays with its consumers.
+A `skill` value names a local SDK plugin directory with `skills/<name>/SKILL.md` files. In simple mode Loam exposes their descriptions and a read-only `load_skill(name)` tool. The `templates` map names local source files and `new_workflow` supplies introductory text. Include this text directly when starting from scratch. Exclude `new-workflow` from skill lookup for all assignments. An editing entry may supply `controls_schema`, a JSON Schema object for the changed controls in the structured builder result. The builder uses editing entries and read-only tool servers. Other read guidance stays with its consumers.
 
 Consumers select entries directly. Studio can choose read-only node discovery, the builder can use editing guidance, and Optimus can use advice on sources of variation. No consumer needs another consumer’s installation or a mapping of roles to equipment. Live discovery of installed models and node definitions uses the configured project and explains missing access. Static declarations do not promise a particular resource is installed.
 
@@ -97,6 +98,8 @@ A caller can resolve choices, supply a summary and review the result. If a choic
 Use formatted API JSON as the executable. Accept API JSON, ordinary saves and previews with sufficient graph evidence. Resolve bypasses, reroutes, primitives and linked values or identify the affected nodes and unresolved inputs. Preserve useful layout separately. For a preview, use its recorded graph and actual seeds, explain any unknown variation policy and return the selected image as a `reference_image` companion. Missing graph evidence blocks preview publication. Later canvas changes have no bearing on the capture. For reopening, combine executable values and links with compatible layout. Stale layout cannot override executable values.
 
 ## 4. Constructing one change
+
+`must_keep` is a synchronous, read-only call. Return the protected subset of the controls using the same rules as edit application and validation. Loam includes these choices under “Must keep” in the initial assignment. For ComfyUI, include explicit randomness rows and all requested or inherited frozen paths.
 
 Loam establishes a private working copy of the parent or a fresh destination. References provide context and may supply a working copy without changing the parent. Loam preserves the request separately from the working files.
 
