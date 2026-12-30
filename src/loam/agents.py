@@ -31,6 +31,7 @@ from claude_agent_sdk import (
     PermissionResultDeny,
     ResultError,
     ResultMessage,
+    SdkPluginConfig,
     SystemMessage,
     ThinkingConfig,
     ToolResultBlock,
@@ -72,6 +73,9 @@ class _Call:
     servers: Object
     images: list[tuple[str, Path]] = dataclasses.field(default_factory=list)
     cwd: Path | None = None
+    builder: bool = False
+    plugins: list[SdkPluginConfig] = dataclasses.field(default_factory=list)
+    skills: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -207,7 +211,6 @@ class Facility:
             equipment,
             objections,
             must_keep,
-            on_skill=lambda name: self.report("skill", f"Loaded {name}"),
         )
         # start_from is the only builder tool that can replace a file. A failed model
         # attempt cannot advance the next attempt's file or effective controls.
@@ -228,10 +231,13 @@ class Facility:
             builder.prompt,
             builder.system_prompt,
             builder.schema,
-            builder.allowed,
+            [],
             builder.servers,
             images=builder.images,
             cwd=candidate.parent,
+            builder=True,
+            plugins=builder.plugins,
+            skills=builder.skills,
         )
         return await self._attempts(call, restore)
 
@@ -323,7 +329,11 @@ class Facility:
             ENABLE_TOOL_SEARCH="false",
             API_MAX_RETRIES="0",
         )
+        # Commissioned work reads only its assigned files; the builder uses SDK defaults.
         readable = {p.resolve() for p in call.allowed}
+        if call.builder:
+            # Native skill discovery needs the full CLI, not simple mode.
+            env["CLAUDE_CODE_SIMPLE"] = ""
 
         async def permit(name: str, args: Object, _ctx: Any) -> Any:
             if name == "Read" and (cwd / str(args.get("file_path", ""))).resolve() not in readable:
@@ -334,12 +344,17 @@ class Facility:
         opts = ClaudeAgentOptions(
             thinking=thinking,
             effort=effort,
-            tools=["Read"] if readable else [],
+            tools=[
+                *(["Read"] if readable or call.builder else []),
+                *(["Skill"] if call.skills else []),
+            ],
+            plugins=call.plugins,
+            skills=call.skills,
             system_prompt=call.system_prompt or None,
             allowed_tools=[f"mcp__{n}__*" for n in call.servers],
             mcp_servers=call.servers,
             strict_mcp_config=True,
-            can_use_tool=permit,
+            can_use_tool=None if call.builder else permit,
             model=self.model,
             max_turns=None if cap is None else int(cap) - used,
             resume=self._sessions.get(key),
@@ -356,8 +371,11 @@ class Facility:
             self.report("model_request", "Awaiting model response")
             tools: set[str] = set()
             known = {"StructuredOutput"}
-            if readable:
+            if readable or call.builder:
                 known.add("Read")
+            if call.skills:
+                known.add("Skill")
+            loading: dict[str, str] = {}
             prefixes = tuple(f"mcp__{server}__" for server in call.servers)
 
             async def watch() -> None:
@@ -383,6 +401,9 @@ class Facility:
                         for block in msg.content:
                             if isinstance(block, ToolUseBlock):
                                 tools.add(block.id)
+                                wanted = block.input.get("skill")
+                                if block.name == "Skill" and wanted in call.skills:
+                                    loading[block.id] = wanted
                                 label = "Unavailable tool requested"
                                 if block.name in known:
                                     name = block.name.rsplit("__", 1)[-1]
@@ -393,6 +414,9 @@ class Facility:
                         for block in msg.content:
                             if isinstance(block, ToolResultBlock) and block.tool_use_id in tools:
                                 tools.remove(block.tool_use_id)
+                                installed = loading.pop(block.tool_use_id, None)
+                                if installed and not block.is_error:
+                                    self.report("skill", f"Loaded {installed}")
                                 if block.is_error:
                                     self.report("warning", "Tool returned an error")
                                 if not tools:
