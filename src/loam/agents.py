@@ -103,6 +103,10 @@ class AgentError(Exception):
     """The commissioned work produced no usable result."""
 
 
+class AgentOutputError(AgentError):
+    """The agent finished without the required structured result."""
+
+
 class AgentLimit(AgentError):
     """The aggregate turn allowance for a conversation is exhausted."""
 
@@ -230,6 +234,7 @@ class Facility:
             usage = Usage(role=call.role, model=self.model)
             local = not self._fallback
             succeeded = False
+            warning = "Agent attempt ended without a result"
             try:
                 async with asyncio.timeout(_seconds() if local else None):
                     out = await self._once(call, usage)
@@ -238,6 +243,8 @@ class Facility:
             except (AgentStopped, AgentLimit):
                 raise
             except (AgentError, TimeoutError, ClaudeSDKError, ConnectionError) as exc:
+                if isinstance(exc, AgentOutputError):
+                    warning = str(exc)
                 if isinstance(exc, ResultError) and isinstance(exc.data.get("usage"), dict):
                     _account(usage, exc.data["usage"], exc.data.get("total_cost_usd"))
                 if self.stop.is_set():
@@ -266,7 +273,7 @@ class Facility:
                 if usage.cost_usd is not None:
                     facts.append(f"${usage.cost_usd:.4f}")
                 if not succeeded:
-                    self.report("warning", "Agent attempt ended without a result")
+                    self.report("warning", warning)
                 self.report("usage", " · ".join(facts))
                 if not succeeded and restore:
                     restore()
@@ -398,8 +405,10 @@ class Facility:
             raise AgentLimit(f"agent turn allowance of {cap} reached")
         if result.is_error and result.subtype == "error_during_execution":
             raise AgentInfrastructure("Agent could not complete execution")
-        if result.is_error or not isinstance(result.structured_output, dict):
+        if result.is_error:
             raise AgentError(f"agent failed: {result.subtype}")
+        if not isinstance(result.structured_output, dict):
+            raise AgentOutputError("Agent finished without the required StructuredOutput object")
         self._sessions[key] = result.session_id
         return dict(result.structured_output)
 

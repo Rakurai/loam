@@ -213,6 +213,41 @@ async def test_stop_keeps_usage_from_the_last_agent_result(project, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_prose_json_after_skill_fails_with_diagnostic_and_usage(project, monkeypatch):
+    engine, reader, _ = project
+    skill = reader.root / "skills" / "resize" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: resize\n---\nUse supported sizes.")
+
+    class Equipped(Adapter):
+        def equipment(self, settings):
+            return [*super().equipment(settings), {"effect": "edit", "skill": str(reader.root)}]
+
+    class ProseOnly(Builder):
+        async def query(self, prompt):
+            await super().query(prompt)
+            load = self.options.mcp_servers["loam"]["load_skill"]
+            assert not (await load.handler({"name": "resize"}))["is_error"]
+
+        async def receive_response(self):
+            async for message in super().receive_response():
+                message.result = json.dumps(message.structured_output)
+                message.structured_output = None
+                yield message
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", ProseOnly)
+    cid, task = start(project, Equipped())
+    await task
+    change = reader.change(cid)
+    assert change.outcome == "failed" and change.artifact is None
+    assert "StructuredOutput" in change.diagnostics[-1].message
+    history = engine.feeds[reader.root].snapshot().history
+    assert any(e.kind == "warning" and "StructuredOutput" in e.label for e in history)
+    [usage] = change.usage
+    assert (usage.input_tokens, usage.output_tokens) == (3, 1)
+
+
+@pytest.mark.asyncio
 async def test_failed_builder_attempt_restores_absent_candidate_before_retry(project, monkeypatch):
     attempts = []
 

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from . import models as m
 from .activity import Kind, Source
 from .adapter import Adapter, AgentAssignment, Context, Object
-from .agents import AgentInfrastructure, AgentLimit, Facility
+from .agents import AgentInfrastructure, AgentLimit, AgentOutputError, Facility
 from .diagnostics import fault, log
 from .reader import Reader
 from .storage import now, write
@@ -127,6 +127,8 @@ class Job:
     def failure(self, exc: BaseException) -> m.Diagnostic:
         if self.expired:
             return m.Diagnostic(category="limit", message="Work allowance exhausted")
+        if isinstance(exc, AgentOutputError):
+            return m.Diagnostic(category="other", message=str(exc))
         if not isinstance(exc, (AgentLimit, AgentInfrastructure)):
             return fault("Operation", self.primary.id, exc)
         category = "limit" if isinstance(exc, AgentLimit) else "infrastructure"

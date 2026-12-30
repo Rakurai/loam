@@ -20,13 +20,14 @@ LARGE = 24_000
 SYSTEM_PROMPT = """\
 You edit one working file to satisfy one instruction. Make only the changes it asks for.
 
-Submit the whole change once, through StructuredOutput:
+Submit the initial change as one batch. Use StructuredOutput for every batch:
 - ops: JSON Patch operations on the file.
 - controls: only the control entries that change.
 - summary: one clause saying what changed, such as "Raised steps from 20 to 30." \
 If you could not do part of the instruction, say which part.
 
-Your submission is applied and checked for you. If it comes back with defects, submit only the corrections.
+If a batch is rejected, correct and resubmit that entire batch against the retained file.
+If a batch was applied, submit only the additional changes needed.
 Never write out the whole file. Write no other text."""
 BUILDER_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -260,13 +261,12 @@ def _compact(text: str) -> str:
 
 
 def _correction(objections: list[Diagnostic]) -> str:
-    head = (
-        "Not applied:"
-        if objections[0].details.get("not_applied")
-        else "Applied, but the check found:"
-    )
+    if objections[0].details.get("not_applied"):
+        action = (
+            "Last batch rejected. Earlier applied changes remain. "
+            "Correct and resubmit that entire batch of edits and control changes."
+        )
+    else:
+        action = "Last batch applied. Submit only the additional changes needed."
     lines = "\n".join(f"- {d.message}" for d in objections)
-    return (
-        f"{head}\n{lines}\nSubmit only the corrections. "
-        "Your summary must describe the whole change, including your earlier edits."
-    )
+    return f"{action}\n{lines}\nSummarize the whole change, including earlier edits."
