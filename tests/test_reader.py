@@ -122,6 +122,11 @@ def test_match_ignores_id():
     a = Question(id="x", text="t", parameters={"a": 1, "b": 2})
     b = Question(id="y", text="t", parameters={"b": 2, "a": 1})
     assert Reader.match(a, b)
+    b.text = "Different wording"
+    assert Reader.match(a, b)
+    assert not Reader.match(
+        a.model_copy(update={"method": "judge"}), b.model_copy(update={"method": "judge"})
+    )
     assert not Reader.match(a, b.model_copy(update={"unit": "px"}))
 
 
@@ -135,3 +140,44 @@ def test_missing_source_reported(comfy: Reader):
     (comfy.root / "changes/C/artifact/workflow.json").unlink()
     assert comfy.construction("C").missing == ["changes/C/artifact/workflow.json"]
     assert not comfy.has_artifact("C")
+
+
+def test_boolean_fraction_uses_available_outputs_and_reports_full_coverage(comfy: Reader):
+    from loam.models import Answer, Observation, Rubric, Summary
+    from loam.storage import write
+
+    run = comfy.run("r2")
+    run.outputs = [run.outputs[0].model_copy(update={"id": f"image{i}"}) for i in range(4)]
+    write(comfy.root, run)
+    subjects = [Subject(kind="output", id=o.id) for o in run.outputs]
+    rubric = Rubric(
+        questions=[
+            Question(id="q", scope="output", method="judge", text="One kite?", type="boolean")
+        ],
+        summaries=[Summary(id="share", question="q", operation="fraction")],
+    )
+    answers = [
+        Answer(
+            id=f"k{i}",
+            subject=subject,
+            question="q",
+            at=run.accepted_at,
+            value=value,
+            unavailable="No reference" if value is None else None,
+        )
+        for i, (subject, value) in enumerate(zip(subjects, [True, True, False, None], strict=True))
+    ]
+    write(
+        comfy.root,
+        Observation(
+            id="kites",
+            adapter=run.adapter,
+            accepted_at=run.accepted_at,
+            subjects=subjects,
+            answers=answers,
+            rubric=rubric,
+        ),
+    )
+    result = comfy.summarize(rubric, "share", subjects, ids(answers))
+    assert (result.value, result.available, result.total) == (2 / 3, 3, 4)
+    assert result.contributing_ids == ["k0", "k1", "k2"]
