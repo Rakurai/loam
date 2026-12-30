@@ -74,6 +74,13 @@ class _Call:
     cwd: Path | None = None
 
 
+@dataclasses.dataclass
+class _Attempt:
+    usage: Usage
+    session: str | None = None
+    outcome: str = "failed"
+
+
 async def _message(call: _Call) -> AsyncIterator[Object]:
     content: list[Object] = []
     for label, path in call.images:
@@ -229,29 +236,38 @@ class Facility:
         return await self._attempts(call, restore)
 
     async def _attempts(self, call: _Call, restore: Callable[[], None] | None = None) -> Object:
+        self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         while True:
             started = time.monotonic()
             usage = Usage(role=call.role, model=self.model)
             local = not self._fallback
-            succeeded = False
+            attempt = _Attempt(usage)
             warning = "Agent attempt ended without a result"
             try:
                 async with asyncio.timeout(_seconds() if local else None):
-                    out = await self._once(call, usage)
-                    succeeded = True
+                    out = await self._once(call, attempt)
+                    attempt.outcome = "completed"
                     return out
-            except (AgentStopped, AgentLimit):
+            except (AgentStopped, asyncio.CancelledError):
+                attempt.outcome = "stopped"
+                raise
+            except AgentLimit:
+                attempt.outcome = "limit"
                 raise
             except (AgentError, TimeoutError, ClaudeSDKError, ConnectionError) as exc:
                 if isinstance(exc, AgentOutputError):
                     warning = str(exc)
-                if isinstance(exc, ResultError) and isinstance(exc.data.get("usage"), dict):
-                    _account(usage, exc.data["usage"], exc.data.get("total_cost_usd"))
+                if isinstance(exc, ResultError):
+                    attempt.session = exc.session_id or attempt.session
+                    if isinstance(exc.data.get("usage"), dict):
+                        _account(usage, exc.data["usage"], local=local)
                 if self.stop.is_set():
+                    attempt.outcome = "stopped"
                     raise AgentStopped("stopped") from exc
                 if isinstance(exc, ResultError) and (
                     exc.subtype == "error_max_turns" or exc.terminal_reason == "max_turns"
                 ):
+                    attempt.outcome = "limit"
                     raise AgentLimit("Agent turn allowance reached") from exc
                 if not (local and os.environ.get("LOAM_FALLBACK_MODEL")):
                     if isinstance(exc, AgentError):
@@ -262,29 +278,25 @@ class Facility:
                     self._fallback = True
             finally:
                 usage.elapsed_ms = (time.monotonic() - started) * 1000
-                if local:
-                    usage.cost_usd = None
                 self.record.usage.append(usage)
                 facts = [f"{usage.elapsed_ms / 1000:.2f}s"]
                 if usage.input_tokens is not None:
                     facts.append(f"{usage.input_tokens} input tokens")
                 if usage.output_tokens is not None:
                     facts.append(f"{usage.output_tokens} output tokens")
-                if usage.cost_usd is not None:
-                    facts.append(f"${usage.cost_usd:.4f}")
-                if not succeeded:
+                if attempt.outcome != "completed":
                     self.report("warning", warning)
                 self.report("usage", " · ".join(facts))
-                if not succeeded and restore:
+                if attempt.outcome != "completed" and restore:
                     restore()
+                self._index(call, attempt)
 
-    async def _once(self, call: _Call, usage: Usage) -> Object:
+    async def _once(self, call: _Call, attempt: _Attempt) -> Object:
         key = call.key
         cap = self.limits.get("agent_turns")
         used = self._turns.get(key, 0)
         if cap is not None and used >= int(cap):
             raise AgentLimit(f"agent turn allowance of {cap} reached")
-        self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         config = self._dir / "config"
         config.mkdir(exist_ok=True, mode=0o700)
         cwd = call.cwd or self._dir / "sessions" / self.record.id
@@ -337,13 +349,6 @@ class Facility:
             output_format={"type": "json_schema", "schema": call.schema},
             setting_sources=[],
         )
-        log: list[Any] = [
-            {
-                "prompt": call.prompt,
-                "system_prompt": call.system_prompt,
-                "images": [label for label, _ in call.images],
-            }
-        ]
         result: ResultMessage | None = None
         async with ClaudeSDKClient(opts) as client:
             await client.query(_message(call) if call.images else call.prompt)
@@ -362,8 +367,10 @@ class Facility:
             watcher = asyncio.create_task(watch())
             try:
                 async for msg in client.receive_response():
-                    log.append(msg)
                     if isinstance(msg, SystemMessage) and msg.subtype == "init":
+                        session = msg.data.get("session_id")
+                        if isinstance(session, str):
+                            attempt.session = session
                         # A configured MCP wildcard alone cannot authenticate a tool name.
                         advertised = msg.data.get("tools")
                         if isinstance(advertised, list):
@@ -392,10 +399,10 @@ class Facility:
                                     self.report("tool_result", "Awaiting agent response after tool")
                     if isinstance(msg, ResultMessage):
                         result = msg
-                        _account(usage, result.usage or {}, result.total_cost_usd)
+                        attempt.session = result.session_id
+                        _account(attempt.usage, result.usage or {}, local=not self._fallback)
             finally:
                 watcher.cancel()
-                self._save(key, usage, opts.resume, log, result)
         if self.stop.is_set():
             raise AgentStopped("stopped")
         if result is None:
@@ -412,52 +419,33 @@ class Facility:
         self._sessions[key] = result.session_id
         return dict(result.structured_output)
 
-    def _save(
-        self,
-        key: str,
-        usage: Usage,
-        resumed: str | None,
-        log: list[Any],
-        result: ResultMessage | None,
-    ) -> None:
-        session = result.session_id if result else (resumed or uuid.uuid4().hex)
-        name = f"{self.record.id}-{session}.jsonl"
-        with (self._dir / name).open("a") as f:
-            for m in log:
-                f.write(json.dumps(_plain(m), default=repr) + "\n")
+    def _index(self, call: _Call, attempt: _Attempt) -> None:
+        """Link this attempt to the SDK transcript and retain its original briefing."""
         entry = {
             "record": self.record.id,
-            "role": usage.role,
-            "session": session,
-            "model": self.model,
-            "file": name,
+            "attempt": len(self.record.usage),
+            "role": call.role,
+            "session": attempt.session,
+            "model": attempt.usage.model,
             "at": datetime.now(UTC).isoformat(),
+            "outcome": attempt.outcome,
+            "prompt": call.prompt,
+            "system_prompt": call.system_prompt,
+            "images": [label for label, _ in call.images],
         }
         with (self._dir / "index.jsonl").open("a") as f:
             f.write(json.dumps(entry) + "\n")
 
 
-# -- helpers -----------------------------------------------------------------
-
-
-def _plain(obj: Any) -> Any:
-    data = (
-        dataclasses.asdict(obj)
-        if dataclasses.is_dataclass(obj) and not isinstance(obj, type)
-        else {"value": repr(obj)}
-    )
-    return {"type": type(obj).__name__, **data}
-
-
-def _account(usage: Usage, u: dict[str, Any], cost: float | None) -> None:
-    ins = [
-        u.get(k) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-    ]
+def _account(usage: Usage, u: dict[str, Any], *, local: bool) -> None:
+    # LM Studio counts cached input in its total. Bedrock reports separate buckets.
+    ins = [u.get("input_tokens")]
+    if not local:
+        ins.extend((u.get("cache_read_input_tokens"), u.get("cache_creation_input_tokens")))
     known = [i for i in ins if isinstance(i, int)]
     usage.input_tokens = sum(known) if known else None
     out = u.get("output_tokens")
     usage.output_tokens = out if isinstance(out, int) else None
-    usage.cost_usd = cost
 
 
 def _seconds() -> float | None:
