@@ -96,7 +96,6 @@ class Builder:
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     write(tmp_path, Project(name="Test", adapter="test"))
-    monkeypatch.delenv("LOAM_FALLBACK_MODEL", raising=False)
     monkeypatch.setattr(agents, "ClaudeSDKClient", Builder)
     monkeypatch.setattr(
         builder, "create_sdk_mcp_server", lambda name, tools: {t.name: t for t in tools}
@@ -296,28 +295,21 @@ async def test_prose_json_after_skill_fails_with_diagnostic_and_usage(project, m
 
 
 @pytest.mark.asyncio
-async def test_failed_builder_attempt_restores_absent_candidate_before_retry(project, monkeypatch):
-    attempts = []
-
+async def test_builder_timeout_fails_once_without_publishing_template(project, monkeypatch):
     class Timeout(Builder):
         async def query(self, prompt):
-            attempts.append((self.options.cwd / "workflow.json").exists())
             await super().query(prompt)
-            if len(attempts) == 1:
-                raise TimeoutError
+            raise TimeoutError
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Timeout)
-    monkeypatch.setenv("LOAM_FALLBACK_MODEL", "unused")
     _, reader, _ = project
     cid, task = start(project, Adapter())
     await task
-    assert attempts == [False, False]
     change = reader.change(cid)
-    assert change.outcome == "completed" and not change.corrections
-    assert len(change.usage) == 2
-    first, second = attempts_for(reader, cid)
-    assert first["session"] is None and first["outcome"] == "failed"
-    assert second["session"] == "builder" and second["outcome"] == "completed"
+    assert change.outcome == "failed" and change.artifact is None
+    [usage] = change.usage
+    [attempt] = attempts_for(reader, cid)
+    assert attempt["model"] == usage.model and attempt["outcome"] == "failed"
 
 
 @pytest.mark.asyncio

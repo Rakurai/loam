@@ -84,7 +84,8 @@ Machine configuration lives in `config.json` under `LOAM_HOME` (default `~/.loam
 
 Private SDK sessions, logs and the session index live under each project's `.loam/agents` directory.
 They may contain instructions, images and tool responses. Keep them private.
-Leave `LOAM_FALLBACK_MODEL` unset for local-only operation. If Bedrock is authorized, set it to the fallback model and supply the region and profile through the AWS environment. Fallback follows two qualifying local failures. A positive `LOAM_LOCAL_SECONDS` caps each local attempt in seconds.
+
+Agent calls use the configured local model. A service failure ends the call and is recorded with the work. A positive `LOAM_LOCAL_SECONDS` caps each call in seconds.
 
 ### Optional reasoning settings
 

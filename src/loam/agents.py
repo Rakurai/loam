@@ -44,7 +44,6 @@ from .builder import BuilderPrompt
 from .diagnostics import log as logger
 from .models import Change, Diagnostic, Record, Usage
 
-LOCAL_FAILURES = 2
 _THINKING = TypeAdapter(ThinkingConfig)
 _EFFORT = TypeAdapter(EffortLevel)
 
@@ -140,22 +139,12 @@ class Facility:
         self.notify = notify
         self.root = Path(root)
         self.record = record
-        self._model = model
+        self.model = model
         self.limits = limits
         self.stop = stop
         self._sessions: dict[str, str] = {}
         self._turns: dict[str, int] = {}
-        self._local_failures = 0
-        self._fallback = False
         self._dir = self.root / ".loam" / "agents"
-
-    @property
-    def model(self) -> str:
-        return (
-            (os.environ.get("LOAM_FALLBACK_MODEL") or self._model)
-            if self._fallback
-            else self._model
-        )
 
     def report(self, kind: str, label: str) -> None:
         if self.notify:
@@ -189,7 +178,7 @@ class Facility:
             servers,
             assignment.images,
         )
-        return await self._attempts(call)
+        return await self._attempt(call)
 
     async def build(
         self,
@@ -234,63 +223,57 @@ class Facility:
             cwd=candidate.parent,
             builder=builder,
         )
-        return await self._attempts(call, restore)
+        return await self._attempt(call, restore)
 
-    async def _attempts(self, call: _Call, restore: Callable[[], None] | None = None) -> Object:
+    async def _attempt(self, call: _Call, restore: Callable[[], None] | None = None) -> Object:
         self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        while True:
-            started = time.monotonic()
-            usage = Usage(role=call.role, model=self.model)
-            local = not self._fallback
-            attempt = _Attempt(usage)
-            warning = "Agent attempt ended without a result"
-            try:
-                async with asyncio.timeout(_seconds() if local else None):
-                    out = await self._once(call, attempt)
-                    attempt.outcome = "completed"
-                    return out
-            except (AgentStopped, asyncio.CancelledError):
+        started = time.monotonic()
+        usage = Usage(role=call.role, model=self.model)
+        attempt = _Attempt(usage)
+        warning = "Agent attempt ended without a result"
+        try:
+            async with asyncio.timeout(_seconds()):
+                out = await self._once(call, attempt)
+                attempt.outcome = "completed"
+                return out
+        except (AgentStopped, asyncio.CancelledError):
+            attempt.outcome = "stopped"
+            raise
+        except AgentLimit:
+            attempt.outcome = "limit"
+            raise
+        except (AgentError, TimeoutError, ClaudeSDKError, ConnectionError) as exc:
+            if isinstance(exc, AgentOutputError):
+                warning = str(exc)
+            if isinstance(exc, ResultError):
+                attempt.session = exc.session_id or attempt.session
+                if isinstance(exc.data.get("usage"), dict):
+                    _account(usage, exc.data["usage"])
+            if self.stop.is_set():
                 attempt.outcome = "stopped"
-                raise
-            except AgentLimit:
+                raise AgentStopped("stopped") from exc
+            if isinstance(exc, ResultError) and (
+                exc.subtype == "error_max_turns" or exc.terminal_reason == "max_turns"
+            ):
                 attempt.outcome = "limit"
+                raise AgentLimit("Agent turn allowance reached") from exc
+            if isinstance(exc, AgentError):
                 raise
-            except (AgentError, TimeoutError, ClaudeSDKError, ConnectionError) as exc:
-                if isinstance(exc, AgentOutputError):
-                    warning = str(exc)
-                if isinstance(exc, ResultError):
-                    attempt.session = exc.session_id or attempt.session
-                    if isinstance(exc.data.get("usage"), dict):
-                        _account(usage, exc.data["usage"], local=local)
-                if self.stop.is_set():
-                    attempt.outcome = "stopped"
-                    raise AgentStopped("stopped") from exc
-                if isinstance(exc, ResultError) and (
-                    exc.subtype == "error_max_turns" or exc.terminal_reason == "max_turns"
-                ):
-                    attempt.outcome = "limit"
-                    raise AgentLimit("Agent turn allowance reached") from exc
-                if not (local and os.environ.get("LOAM_FALLBACK_MODEL")):
-                    if isinstance(exc, AgentError):
-                        raise
-                    raise AgentInfrastructure("Agent service unavailable") from exc
-                self._local_failures += 1
-                if self._local_failures >= LOCAL_FAILURES:
-                    self._fallback = True
-            finally:
-                usage.elapsed_ms = (time.monotonic() - started) * 1000
-                self.record.usage.append(usage)
-                facts = [f"{usage.elapsed_ms / 1000:.2f}s"]
-                if usage.input_tokens is not None:
-                    facts.append(f"{usage.input_tokens} input tokens")
-                if usage.output_tokens is not None:
-                    facts.append(f"{usage.output_tokens} output tokens")
-                if attempt.outcome != "completed":
-                    self.report("warning", warning)
-                self.report("usage", " · ".join(facts))
-                if attempt.outcome != "completed" and restore:
-                    restore()
-                self._index(call, attempt)
+            raise AgentInfrastructure("Agent service unavailable") from exc
+        finally:
+            usage.elapsed_ms = (time.monotonic() - started) * 1000
+            self.record.usage.append(usage)
+            facts = [f"{usage.elapsed_ms / 1000:.2f}s"]
+            if usage.input_tokens is not None:
+                facts.append(f"{usage.input_tokens} input tokens")
+            if usage.output_tokens is not None:
+                facts.append(f"{usage.output_tokens} output tokens")
+            if attempt.outcome != "completed":
+                self.report("warning", warning)
+            self.report("usage", " · ".join(facts))
+            if attempt.outcome != "completed" and restore:
+                restore()
+            self._index(call, attempt)
 
     async def _once(self, call: _Call, attempt: _Attempt) -> Object:
         key = call.key
@@ -302,27 +285,17 @@ class Facility:
         config.mkdir(exist_ok=True, mode=0o700)
         cwd = call.cwd or self._dir / "sessions" / self.record.id
         cwd.mkdir(exist_ok=True, parents=True)
-        env: dict[str, str] = {}
-        if self._fallback:
-            env = {
-                "CLAUDE_CODE_USE_BEDROCK": "1",
-                "ANTHROPIC_BASE_URL": "",
-                "ANTHROPIC_API_KEY": "",
-            }
-        else:
-            env = {
-                "ANTHROPIC_BASE_URL": os.environ.get("ANTHROPIC_BASE_URL", "http://localhost:1337"),
-                "ANTHROPIC_API_KEY": "local",
-                "CLAUDE_CODE_USE_BEDROCK": "",
-            }
-        env.update(
-            CLAUDE_CODE_SIMPLE="" if call.builder else "1",
-            CLAUDE_CONFIG_DIR=str(config),
-            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-            CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
-            ENABLE_TOOL_SEARCH="false",
-            API_MAX_RETRIES="0",
-        )
+        env = {
+            "ANTHROPIC_BASE_URL": os.environ.get("ANTHROPIC_BASE_URL", "http://localhost:1337"),
+            "ANTHROPIC_API_KEY": "local",
+            "CLAUDE_CODE_USE_BEDROCK": "",
+            "CLAUDE_CODE_SIMPLE": "" if call.builder else "1",
+            "CLAUDE_CONFIG_DIR": str(config),
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            "ENABLE_TOOL_SEARCH": "false",
+            "API_MAX_RETRIES": "0",
+        }
         # Builder reads use SDK defaults. Separate commissions may name external files.
         readable = {p.resolve() for p in call.allowed}
         builtins = ["Read"] if readable or (call.builder and call.builder.large) else []
@@ -412,7 +385,7 @@ class Facility:
                     if isinstance(msg, ResultMessage):
                         result = msg
                         attempt.session = result.session_id
-                        _account(attempt.usage, result.usage or {}, local=not self._fallback)
+                        _account(attempt.usage, result.usage or {})
             finally:
                 watcher.cancel()
         if self.stop.is_set():
@@ -449,13 +422,10 @@ class Facility:
             f.write(json.dumps(entry) + "\n")
 
 
-def _account(usage: Usage, u: dict[str, Any], *, local: bool) -> None:
-    # LM Studio counts cached input in its total. Bedrock reports separate buckets.
-    ins = [u.get("input_tokens")]
-    if not local:
-        ins.extend((u.get("cache_read_input_tokens"), u.get("cache_creation_input_tokens")))
-    known = [i for i in ins if isinstance(i, int)]
-    usage.input_tokens = sum(known) if known else None
+def _account(usage: Usage, u: dict[str, Any]) -> None:
+    # LM Studio includes cache hits in the input total.
+    tokens = u.get("input_tokens")
+    usage.input_tokens = tokens if isinstance(tokens, int) else None
     out = u.get("output_tokens")
     usage.output_tokens = out if isinstance(out, int) else None
 
