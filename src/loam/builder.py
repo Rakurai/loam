@@ -17,6 +17,8 @@ from .storage import bindings, read_json
 LARGE = 24_000
 SYSTEM_PROMPT = """\
 You edit one working file to satisfy one instruction. Make only the changes it asks for.
+Use only supplied input names for new bindings. Reference workflows do not supply their inputs.
+Correct misspelled names against the list. Never invent a file to replace a missing input.
 
 Submit the initial change as one batch. Use StructuredOutput for every batch:
 - ops: JSON Patch operations on the file.
@@ -135,7 +137,7 @@ class BuilderPrompt:
         )
         self.system_prompt: str = "\n\n".join([SYSTEM_PROMPT, *guidance])
         self.prompt: str = (
-            _correction(objections)
+            _correction(objections, change.submission.inputs)
             if objections
             else self._assignment(change, is_new, new_workflow, text, must_keep)
         )
@@ -170,8 +172,8 @@ class BuilderPrompt:
             f"Task: {'new' if is_new else 'edit'}",
             f"Instruction: {sub.source.get('instruction', '')}",
             f"Context: {sub.context}",
-            f"Images: {', '.join(sub.inputs)}",
-            f"References: {'; '.join(self._describe(r) for r in self._references)}",
+            f"Supplied input names: {json.dumps(list(sub.inputs))}",
+            f"Reference workflows: {'; '.join(self._describe(r) for r in self._references)}",
             "",
             f"Must keep: {json.dumps(must_keep, separators=(',', ':'))}" if must_keep else "",
             f"Controls: {json.dumps(editable, separators=(',', ':'))}" if editable else "",
@@ -269,7 +271,7 @@ def _compact(text: str) -> str:
         return text
 
 
-def _correction(objections: list[Diagnostic]) -> str:
+def _correction(objections: list[Diagnostic], inputs: Inputs) -> str:
     if objections[0].details.get("not_applied"):
         action = (
             "Last batch rejected. Earlier applied changes remain. "
@@ -278,4 +280,7 @@ def _correction(objections: list[Diagnostic]) -> str:
     else:
         action = "Last batch applied. Submit only the additional changes needed."
     lines = "\n".join(f"- {d.message}" for d in objections)
-    return f"{action}\n{lines}\nSummarize the whole change, including earlier edits."
+    return (
+        f"{action}\n{lines}\nSupplied input names: {json.dumps(list(inputs))}\n"
+        "Summarize the whole change, including earlier edits."
+    )

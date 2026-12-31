@@ -42,6 +42,7 @@ from pydantic import TypeAdapter
 from .adapter import AgentAssignment, Object
 from .builder import BuilderPrompt
 from .diagnostics import log as logger
+from .media import inference_image
 from .models import Change, Diagnostic, Record, Usage
 
 _THINKING = TypeAdapter(ThinkingConfig)
@@ -81,23 +82,26 @@ class _Attempt:
     outcome: Literal["completed", "stopped", "limit", "failed"] = "failed"
 
 
+def _image_source(path: Path) -> Object:
+    media_type = mimetypes.guess_type(path.name)[0] or "image/png"
+    try:
+        content, media_type = inference_image(path.read_bytes(), media_type)
+    except (OSError, ValueError) as exc:
+        raise AgentInfrastructure(
+            "Cannot read image for inference. Supply a readable still image such as PNG."
+        ) from exc
+    return {
+        "type": "base64",
+        "media_type": media_type,
+        "data": base64.b64encode(content).decode("ascii"),
+    }
+
+
 async def _message(call: _Call) -> AsyncIterator[Object]:
     content: list[Object] = []
     for label, path in call.images:
-        media_type = mimetypes.guess_type(path.name)[0] or "image/png"
-        content.extend(
-            [
-                {"type": "text", "text": label},
-                {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": media_type,
-                        "data": base64.b64encode(path.read_bytes()).decode("ascii"),
-                    },
-                },
-            ]
-        )
+        content.append({"type": "text", "text": label})
+        content.append({"type": "image", "source": await asyncio.to_thread(_image_source, path)})
     content.append({"type": "text", "text": call.prompt})
     yield {
         "type": "user",
@@ -124,6 +128,18 @@ class AgentInfrastructure(AgentError):
 
 class AgentStopped(AgentError):
     """The stop signal ended the work."""
+
+
+def _api_failure(result: ResultMessage | ResultError) -> str:
+    """Translate SDK API failures without exposing provider text or request data."""
+    if "Failed to load image or audio file" in (result.result or ""):
+        return "Model service could not load media. Check the supplied files and formats."
+    status = result.api_error_status
+    return (
+        f"Model service request failed (HTTP {status})"
+        if status
+        else "Model service request failed"
+    )
 
 
 class Facility:
@@ -243,7 +259,7 @@ class Facility:
             attempt.outcome = "limit"
             raise
         except (AgentError, TimeoutError, ClaudeSDKError, ConnectionError) as exc:
-            if isinstance(exc, AgentOutputError):
+            if isinstance(exc, (AgentOutputError, AgentInfrastructure)):
                 warning = str(exc)
             if isinstance(exc, ResultError):
                 attempt.session = exc.session_id or attempt.session
@@ -257,6 +273,9 @@ class Facility:
             ):
                 attempt.outcome = "limit"
                 raise AgentLimit("Agent turn allowance reached") from exc
+            if isinstance(exc, ResultError) and exc.terminal_reason == "api_error":
+                warning = _api_failure(exc)
+                raise AgentInfrastructure(warning) from exc
             if isinstance(exc, AgentError):
                 raise
             raise AgentInfrastructure("Agent service unavailable") from exc
@@ -395,6 +414,8 @@ class Facility:
         self._turns[key] = used + (result.num_turns or 0)
         if result.subtype == "error_max_turns":
             raise AgentLimit(f"agent turn allowance of {cap} reached")
+        if result.is_error and result.terminal_reason == "api_error":
+            raise AgentInfrastructure(_api_failure(result))
         if result.is_error and result.subtype == "error_during_execution":
             raise AgentInfrastructure("Agent could not complete execution")
         if result.is_error:

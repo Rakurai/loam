@@ -1,7 +1,9 @@
 """Behavior through real Loam acceptance, scheduling, transcripts and disk records."""
 
 import asyncio
+import base64
 import json
+from io import BytesIO
 
 import pytest
 from claude_agent_sdk import (
@@ -13,6 +15,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from loam import agents, builder, service
 from loam.adapter import ExecutionResult, Validation
@@ -142,6 +145,7 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
     assert "336" in correction.diff[0].patch
     assert json.loads((reader.root / change.controls).read_text())["policy"] == "fixed"
     assert [row.input_tokens for row in change.usage] == [3, 3]
+    assert all("Supplied input names: []" in a["prompt"] for a in attempts_for(reader, cid))
     assert all(row.cost_usd is None for row in change.usage)
     initial, correction = attempts_for(reader, cid)
     assert initial["session"] == correction["session"] == "builder"
@@ -243,6 +247,30 @@ async def test_aborted_stream_retains_initialized_session(project, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_model_media_failure_keeps_cause_without_exposing_provider_text(project, monkeypatch):
+    class Rejected(Builder):
+        async def receive_response(self):
+            async for message in super().receive_response():
+                message.is_error = True
+                message.terminal_reason = "api_error"
+                message.api_error_status = 500
+                message.result = "API Error: 500 Failed to load image or audio file private-content"
+                message.structured_output = None
+                yield message
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Rejected)
+    engine, reader, _ = project
+    cid, task = start(project, Adapter())
+    await task
+    change = reader.change(cid)
+    assert change.outcome == "failed" and not change.corrections
+    diagnostic = change.diagnostics[-1]
+    assert diagnostic.category == "infrastructure" and "media" in diagnostic.message
+    assert "private-content" not in diagnostic.message
+    assert all("private-content" not in e.label for e in engine.feeds[reader.root].snapshot().history)
+
+
+@pytest.mark.asyncio
 async def test_prose_json_after_skill_fails_with_diagnostic_and_usage(project, monkeypatch):
     engine, reader, _ = project
     plugin = reader.root / "plugin"
@@ -330,8 +358,9 @@ async def test_judge_gets_ordered_images_and_questions_without_tools(project, mo
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Judge)
     _, reader, _ = project
-    one, two = reader.root / "target.png", reader.root / "ref.jpg"
-    one.write_bytes(b"one")
+    one, two = reader.root / "target.webp", reader.root / "ref.jpg"
+    Image.new("RGBA", (7, 13), (21, 42, 63, 84)).save(one, lossless=True)
+    original = one.read_bytes()
     two.write_bytes(b"two")
     observation = Observation(id="o1", adapter=Identity(name="example"), accepted_at=now())
     facility = agents.Facility(reader.root, observation, "judge", {}, asyncio.Event())
@@ -347,7 +376,11 @@ async def test_judge_gets_ordered_images_and_questions_without_tools(project, mo
         )
     )
     assert [m.get("text") for m in messages] == ["Target", None, "Reference", None, "Compare"]
-    assert [m["source"]["data"] for m in messages if m["type"] == "image"] == ["b25l", "dHdv"]
+    target, reference = [m["source"] for m in messages if m["type"] == "image"]
+    assert one.read_bytes() == original and target["media_type"] == "image/png"
+    with Image.open(BytesIO(base64.b64decode(target["data"]))) as png, Image.open(one) as webp:
+        assert png.format == "PNG" and png.size == webp.size and png.tobytes() == webp.tobytes()
+    assert reference["data"] == "dHdv" and reference["media_type"] == "image/jpeg"
     [entry] = attempts_for(reader, "o1")
     assert entry["images"] == ["Target", "Reference"]
     assert entry["system_prompt"] == "Judge visually"
@@ -452,6 +485,7 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
                 return json.loads(line.removeprefix(f"{label}: "))
 
             assert section("Must keep") == {"original": True}
+            assert section("Supplied input names") == ["photo.png"]
             assert section("Controls") == {"policy": "fixed"}
             read = self.options.mcp_servers["loam"]["read_reference"]
             response = await read.handler({"name": "ref1"})
