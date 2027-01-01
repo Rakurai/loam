@@ -83,21 +83,18 @@ class _Attempt:
     outcome: Literal["completed", "stopped", "limit", "failed"] = "failed"
     started: bool = False
     responses: set[str] = dataclasses.field(default_factory=set)
-    anonymous: int = 0
 
     @property
     def turns(self) -> int:
         """Model responses received, one per distinct message ID."""
-        return len(self.responses) + self.anonymous
+        return len(self.responses)
 
     def observe(self, msg: AssistantMessage) -> None:
         """Count a response once however many blocks or parallel calls it streamed."""
         if msg.model == "<synthetic>":
             return
-        if msg.message_id:
-            self.responses.add(msg.message_id)
-        else:
-            self.anonymous += 1  # Unknown grouping: overcount rather than grant allowance.
+        # Without an ID the grouping is unknown. Count it alone: overcount, never grant allowance.
+        self.responses.add(msg.message_id or f"#{len(self.responses)}")
 
 
 def _image_source(path: Path) -> Object:

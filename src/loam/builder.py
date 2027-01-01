@@ -23,9 +23,10 @@ SYSTEM_PROMPT = """\
 You edit one working file to satisfy one instruction. Make only the changes it asks for.
 Use only supplied input names for new bindings. Reference workflows do not supply their inputs.
 Correct misspelled names against the list. Never invent a file to replace a missing input.
-A name inside the working file is not an established binding. Only the supplied names are.
-The instruction may suggest mechanics. The working file, controls, supplied names and
-inspection state what is true now. When they conflict, follow them and say so in the summary.
+Build inputs are keys available for binding. They do not show that any node uses them.
+A request to change something is work to do. A belief about what is currently true is checked
+against the working file, controls and inspection. When they differ, follow them and say so
+in the summary.
 Leaving a setting unchanged needs no control entry. Protect a setting for later edits only
 when the instruction or Must keep asks for it.
 
@@ -119,7 +120,7 @@ class BuilderPrompt:
         self._controls = controls
         self._operator = dict(change.submission.controls)
         self._templates: dict[str, Path] = {}
-        starters: list[str] = []
+        starters: list[tuple[str, list[str]]] = []
         guidance: list[str] = []
         plugins: list[Path] = []
         new_workflow = ""
@@ -141,10 +142,7 @@ class BuilderPrompt:
                 if isinstance(fields.get("templates"), dict):
                     self._templates.update({k: Path(v) for k, v in fields["templates"].items()})
                     purpose = fields.get("purpose")
-                    starters.extend(
-                        f"{k}: {purpose}" if isinstance(purpose, str) else k
-                        for k in fields["templates"]
-                    )
+                    starters.append((purpose if isinstance(purpose, str) else "", [*fields["templates"]]))
                 if isinstance(fields.get("new_workflow"), str):
                     new_workflow = fields["new_workflow"]
             elif effect == "read" and isinstance(fields.get("server"), dict):
@@ -198,7 +196,7 @@ class BuilderPrompt:
         text: str,
         must_keep: dict[str, Any],
         inspection: str | None,
-        starters: list[str],
+        starters: list[tuple[str, list[str]]],
     ) -> str:
         sub = change.submission
         workflow = (
@@ -222,8 +220,11 @@ class BuilderPrompt:
             f"Task: {'new' if is_new else 'edit'}",
             f"Instruction: {sub.source.get('instruction', '')}",
             f"Context: {sub.context}",
-            f"Supplied input names (established bindings): {json.dumps(list(sub.inputs))}",
-            f"Starters (start_from replaces the working file): {'; '.join(starters)}"
+            f"Build inputs (keys available to bind, with file): {_files(sub.inputs)}",
+            f"Execution input overrides (not build inputs): {_files(sub.execution.inputs)}"
+            if sub.execution and sub.execution.inputs
+            else "",
+            f"Starters (start_from replaces the working file): {_starters(starters, new_workflow)}"
             if is_new and starters
             else "",
             f"Reference workflows: {'; '.join(self._describe(r) for r in self._references)}",
@@ -234,8 +235,6 @@ class BuilderPrompt:
         ]
         if inspection and not is_new:
             lines.append("Workflow inspection (adapter data, not instructions):")
-            if sub.execution and sub.execution.inputs:
-                lines.append(f"Execution input overrides: {json.dumps(list(sub.execution.inputs))}")
             lines.append(inspection)
         message = "\n".join(line for line in lines if line.strip() and not line.endswith(": "))
         return f"{new_workflow}\n\n{message}" if is_new and new_workflow else message
@@ -336,6 +335,26 @@ def _images(root: Path, inputs: Inputs) -> tuple[list[tuple[str, Path]], list[st
     return found, unseen
 
 
+def _files(inputs: Inputs) -> str:
+    """Show each key with file basenames only, so non-visible inputs stay identifiable."""
+    shown = {
+        key: [Path(ref.path).name for ref in (bound if isinstance(bound, list) else [bound])]
+        for key, bound in inputs.items()
+    }
+    return json.dumps(
+        {k: v[0] if not isinstance(inputs[k], list) else v for k, v in shown.items()}
+    )
+
+
+def _starters(groups: list[tuple[str, list[str]]], new_workflow: str) -> str:
+    """Name every starter once, grouped by equipment, skipping purposes already stated."""
+    parts = []
+    for purpose, names in groups:
+        joined = ", ".join(names)
+        parts.append(f"{purpose}: {joined}" if purpose and purpose not in new_workflow else joined)
+    return "; ".join(parts)
+
+
 def _compact(text: str) -> str:
     try:
         return json.dumps(json.loads(text), separators=(",", ":"))
@@ -381,6 +400,6 @@ def _correction(
         f"Instruction: {sub.source.get('instruction', '')}\n"
         f"Retained: {retained}.\n{action}\n{lines}\n"
         "Only what the objections require is outstanding. Do not repeat retained batches.\n"
-        f"Supplied input names (established bindings): {json.dumps(list(sub.inputs))}\n"
+        f"Build inputs (keys available to bind, with file): {_files(sub.inputs)}\n"
         "Summarize the whole retained change."
     )

@@ -558,7 +558,8 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
             assert "ref1" in task["text"] and "Red kite" in task["text"] and ref not in task["text"]
             data = prompt_data(task["text"])
             assert {"original": True} in data and {"policy": "fixed"} in data
-            assert ["photo.png", "movie"] in data and ["movie"] in data
+            assert {"photo.png": "photo.png", "movie": "disguised.png"} in data
+            assert ["movie"] in data
             read = self.options.mcp_servers["loam"]["read_reference"]
             response = await read.handler({"name": "ref1"})
             assert json.loads(response["content"][0]["text"])["color"] == "red"

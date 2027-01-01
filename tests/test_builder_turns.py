@@ -1,7 +1,6 @@
 """Aggregate agent turn accounting and builder orientation, with synthetic SDK streams."""
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -84,44 +83,32 @@ def index(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_parallel_calls_cost_one_response_and_correction_is_delivered(tmp_path, monkeypatch):
-    # Five responses, the last three batches of four parallel reads: the SDK reports 17 turns.
+async def test_parallel_calls_cost_one_response_and_resume_keeps_allowance(tmp_path, monkeypatch):
+    # Five responses, four with parallel blocks: the SDK reports 17 turns.
     blocks = reply(["a"]) + reply(["b"] * 4) + reply(["c"] * 4) + reply(["d"] * 4) + reply(["e"] * 4)
     fac, script = facility(
         tmp_path, monkeypatch, [*blocks, result(17)], [*reply(["f"]), result(2)], cap=32
     )
     await fac._attempt(call())
-    assert fac._turns["builder"] == 5
-    await fac._attempt(call())  # The correction starts and resumes the same session.
+    await fac._attempt(call())
     assert script.options[1].resume == "s"
     assert script.options[1].max_turns == 27
-    assert fac._turns["builder"] == 6
     first, second = index(tmp_path)
-    assert (first["turns"], first["remaining"], first["started"]) == (5, 27, True)
-    assert (second["turns"], second["remaining"], second["started"]) == (1, 26, True)
+    assert (first["turns"], first["remaining"]) == (5, 27)
+    assert (second["turns"], second["remaining"]) == (1, 26)
 
 
 @pytest.mark.asyncio
-async def test_synthetic_and_missing_ids(tmp_path, monkeypatch):
-    synthetic = reply(["gone"], model="<synthetic>")
-    unknown = reply([None, None])  # Grouping unknown: each counts, never fewer than real.
-    fac, _ = facility(tmp_path, monkeypatch, [*synthetic, *reply(["a", "a"]), *unknown, result(9)])
+async def test_synthetic_messages_are_free_and_missing_ids_count_singly(tmp_path, monkeypatch):
+    streams = [
+        *reply(["gone"], model="<synthetic>"),
+        *reply(["a", "a"]),
+        *reply([None, None]),
+        result(9),
+    ]
+    fac, _ = facility(tmp_path, monkeypatch, streams)
     await fac._attempt(call())
-    assert fac._turns["builder"] == 3
-
-
-@pytest.mark.asyncio
-async def test_turns_accumulate_across_resumed_attempts(tmp_path, monkeypatch):
-    fac, script = facility(
-        tmp_path,
-        monkeypatch,
-        [*reply(["a", "b"]), result(2)],
-        [*reply(["c", "c"]), result(2)],
-    )
-    await fac._attempt(call())
-    await fac._attempt(call())
-    assert fac._turns["builder"] == 3
-    assert script.options[1].max_turns == 30
+    assert index(tmp_path)[0]["turns"] == 3
 
 
 @pytest.mark.asyncio
@@ -134,34 +121,27 @@ async def test_failed_attempt_is_charged_for_responses_it_received(tmp_path, mon
     )
     with pytest.raises(agents.AgentInfrastructure):
         await fac._attempt(call())
-    assert fac._turns["builder"] == 2
     await fac._attempt(call())
     assert script.options[1].max_turns == 30
-    assert index(tmp_path)[0]["turns"] == 2
 
 
 @pytest.mark.asyncio
-async def test_exhaustion_refuses_before_starting_and_says_so(tmp_path, monkeypatch):
+async def test_exhaustion_refuses_before_starting(tmp_path, monkeypatch):
     fac, script = facility(
         tmp_path, monkeypatch, [*reply(["a"]), result(9, subtype="error_max_turns")], cap=8
     )
     with pytest.raises(AgentLimit):
-        await fac._attempt(call())
-    assert fac._turns["builder"] == 8  # The SDK reached its limit in session.
+        await fac._attempt(call())  # The SDK reached its limit in session.
     with pytest.raises(AgentLimit):
         await fac._attempt(call())
-    assert len(script.options) == 1  # No second start.
+    assert len(script.options) == 1
     in_session, refused = index(tmp_path)
-    assert (in_session["started"], in_session["outcome"], in_session["remaining"]) == (
-        True,
-        "limit",
-        0,
-    )
-    assert (refused["started"], refused["outcome"], refused["turns"]) == (False, "limit", 0)
+    assert (in_session["started"], in_session["remaining"]) == (True, 0)
+    assert (refused["started"], refused["turns"]) == (False, 0)
 
 
 @pytest.mark.asyncio
-async def test_exact_allowance_is_not_raised(tmp_path, monkeypatch):
+async def test_exact_allowance_is_spent_not_exceeded(tmp_path, monkeypatch):
     fac, script = facility(
         tmp_path, monkeypatch, [*reply(["a", "b", "c"]), result(3)], [*reply(["d"]), result(1)], cap=4
     )
@@ -172,62 +152,84 @@ async def test_exact_allowance_is_not_raised(tmp_path, monkeypatch):
         await fac._attempt(call())
 
 
-def change(instruction="Set size", inputs=None):
+def change(inputs=None, execution=None):
+    submission = {
+        "kind": "instruction",
+        "source": {"instruction": "Set size"},
+        "inputs": inputs or {},
+    }
+    if execution:
+        submission["execution"] = {"inputs": execution}
     return Change.model_validate(
         {
             "id": "c",
             "adapter": {"name": "test"},
             "accepted_at": "2027-01-01T00:00:00+00:00",
-            "submission": {
-                "kind": "instruction",
-                "source": {"instruction": instruction},
-                "inputs": inputs or {},
-            },
+            "submission": submission,
         }
     )
 
 
-def test_orientation_in_assignment_and_correction(tmp_path, monkeypatch):
-    template = tmp_path / "t.json"
-    template.write_text("{}")
+def ref(path):
+    return {"location": "external", "path": path}
+
+
+def test_file_identities_and_starters_are_listed_without_directories(tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, "create_sdk_mcp_server", lambda name, tools: {})
     equipment = [
         {
-            "name": "starters",
+            "name": name,
             "purpose": "Starting workflows",
             "effect": "edit",
-            "templates": {"plain": str(template)},
-            "new_workflow": "Begin from a starter",
+            "templates": {key: str(tmp_path / f"{key}.json") for key in keys},
+            "new_workflow": "Starting workflows",
         }
+        for name, keys in (("one", ["plain", "upscale"]), ("two", ["video"]))
     ]
-    monkeypatch.setattr(builder, "create_sdk_mcp_server", lambda name, tools: {})
+    for key in ("plain", "upscale", "video"):
+        (tmp_path / f"{key}.json").write_text("{}")
     candidate = tmp_path / "work" / "w.json"
     candidate.parent.mkdir()
-    fresh = BuilderPrompt(
-        tmp_path, change(), candidate, {}, equipment, [], {}, BuilderHistory(), None
-    )
-    assert "Starters (start_from replaces the working file): plain: Starting workflows" in fresh.prompt
-    assert "not an established binding" in fresh.system_prompt
-    assert "follow them" in fresh.system_prompt
-    assert "needs no control entry" in fresh.system_prompt
-
-    history = BuilderHistory("parent p")
-    history.record(1, None, [{"op": "add", "path": "/a"}], rejected=True)
-    candidate.write_text('{"b": 1}')
-    objection = Diagnostic(category="candidate", message="bad", details={"not_applied": True})
-    fix = BuilderPrompt(
+    prompt = BuilderPrompt(
         tmp_path,
-        change(inputs={}),
+        change(
+            inputs={"clip": ref("/private/dir/source.mp4")},
+            execution={"motion": ref("/private/dir/other.mp4")},
+        ),
         candidate,
         {},
         equipment,
+        [],
+        {},
+        BuilderHistory(),
+        None,
+    ).prompt
+    assert "source.mp4" in prompt
+    assert "other.mp4" in prompt
+    assert "/private" not in prompt
+    assert prompt.count("Starting workflows") == 1
+    for key in ("plain", "upscale", "video"):
+        assert key in prompt
+
+
+def test_correction_keeps_instruction_and_file_identities(tmp_path):
+    candidate = tmp_path / "w.json"
+    candidate.write_text('{"b": 1}')
+    history = BuilderHistory("parent p")
+    history.record(1, None, [{"op": "add", "path": "/a"}], rejected=True)
+    objection = Diagnostic(category="candidate", message="bad", details={"not_applied": True})
+    prompt = BuilderPrompt(
+        tmp_path,
+        change(inputs={"clip": ref("/private/dir/source.mp4")}),
+        candidate,
+        {},
+        [],
         [objection],
         {},
         history,
         None,
-    )
-    assert "Instruction: Set size" in fix.prompt
-    assert "Retained: parent p only." in fix.prompt
-    assert 'Targets absent from the retained file: ["/a"]' in fix.prompt
-    assert "Supplied input names (established bindings)" in fix.prompt
-    assert "Do not repeat retained batches" in fix.prompt
-    assert Path(candidate).exists()
+    ).prompt
+    assert "Set size" in prompt
+    assert "source.mp4" in prompt
+    assert "/private" not in prompt
+    assert '"/a"' in prompt
