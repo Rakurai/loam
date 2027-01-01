@@ -22,6 +22,8 @@ Local token accounting assumes LM Studio includes cache hits in its input total.
 
 The builder receives small workflows inline and submits a structured patch and changed controls. Loam applies them through the adapter and validates the result. Validation defects and pre-success execution defects resume the same session. An unsuccessful model attempt restores the candidate and controls together. The builder uses native SDK skills from the [adapter's local plugins](contracts/loam-adapter.md). It can copy a named template or reference on request. A large candidate enables SDK Read in its artifact directory. Adapter commissions keep simple mode and separate file assignments. The standard judge receives labelled images without tools.
 
+For an initial instruction on an existing workflow, the builder can also receive a compact [adapter inspection](contracts/loam-adapter.md#optional-workflow-inspection) of its starting graph and effective bindings. The graph stays available for editing. The inspection does not replace validation.
+
 The builder sees construction input names on every submission and correction. A reference supplies a workflow, while its original inputs remain separate. For local inference, [loam.media](../src/loam/media.py) converts still WebP images to PNG in memory at their original dimensions. Animated WebP requires a still image. Project files and the files used for execution stay unchanged.
 
 A summary alone can leave a valid candidate unchanged. The builder result has no separate signal for an instruction it could not fulfill. An already satisfied request and a reported inability can therefore both reach execution. Check the actual changes, controls and builder summary when assessing the result.

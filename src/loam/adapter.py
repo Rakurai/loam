@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -152,6 +153,19 @@ class WorkflowEditor(Protocol):
     def lock_controls(self, graph: Object, controls: Object, submitted: Object) -> Object: ...
 
 
+@runtime_checkable
+class WorkflowInspector(Protocol):
+    """Optional read-only evidence about the effective workflow. Input values are basenames."""
+
+    async def inspect_workflow(
+        self,
+        settings: Object,
+        graph: Object,
+        controls: Object,
+        inputs: dict[str, str | list[str]],
+    ) -> str: ...
+
+
 class Adapter(Protocol):
     def describe(self) -> Object: ...
     def equipment(self, settings: Object) -> list[Object]: ...
@@ -183,6 +197,27 @@ class Adapter(Protocol):
         subjects: list[Evidence],
         report: ObserveReport,
     ) -> None: ...
+
+
+async def workflow_summary(
+    adapter: Adapter,
+    settings: Object,
+    graph: Object,
+    controls: Object,
+    inputs: dict[str, str | list[str]],
+) -> str | None:
+    """Keep optional inspection failures independent of workflow access and editing."""
+    if not isinstance(adapter, WorkflowInspector):
+        return None
+    try:
+        async with asyncio.timeout(5):
+            summary = await adapter.inspect_workflow(settings, graph, controls, inputs)
+            return summary.strip()[:8000] or None
+    except Exception as exc:  # noqa: BLE001 - a failing inspector must not block editing
+        logging.getLogger(__name__).warning(
+            "Workflow inspection unavailable (%s)", type(exc).__name__
+        )
+        return None
 
 
 @lru_cache

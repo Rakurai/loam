@@ -8,12 +8,19 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from . import models as m
-from .adapter import Assignment, Context, ProgressStage, Validation
+from .adapter import (
+    Assignment,
+    Context,
+    ProgressStage,
+    Validation,
+    WorkflowInspector,
+    workflow_summary,
+)
 from .catalog import effective_question
 from .diagnostics import fault, log
 from .job import Item, Job, Judge
 from .scoring import score, subjects
-from .storage import atomic, basis, bindings, copy, diff, now, uid, write
+from .storage import atomic, basis, bindings, copy, diff, now, read_json, uid, write
 
 
 class Work(Job):
@@ -147,6 +154,10 @@ class Work(Job):
                     attempt=attempt + 1,
                 )
                 self.save(c)
+                inspection = None
+                if not attempt and b:
+                    inspection = await self.inspect(ctx, sub, candidate)
+                    self.guard(c)
                 try:
                     async with self.slot(c.id, "agents_per_model", model):
                         self.guard(c)
@@ -157,6 +168,7 @@ class Work(Job):
                             self.adapter.equipment(ctx.settings),
                             self.adapter.must_keep(sub.controls, b),
                             objections,
+                            inspection,
                         )
                     self.guard(c)
                     submissions += 1
@@ -237,6 +249,31 @@ class Work(Job):
             if not objections:
                 return
             self.active(c.id, True)
+
+    async def inspect(self, ctx: Context, sub: m.Submission, candidate: Path) -> str | None:
+        """Optional adapter evidence about the inherited workflow. Failure leaves it out."""
+        if not isinstance(self.adapter, WorkflowInspector):
+            return None
+        try:
+            graph = await asyncio.to_thread(read_json, candidate)
+        except (OSError, ValueError, TypeError):
+            return None  # An adapter's artifact need not be a JSON object.
+        effective = sub.inputs | (sub.execution.inputs if sub.execution else {})
+        names: dict[str, str | list[str]] = {
+            k: [Path(r.path).name for r in v] if isinstance(v, list) else Path(v.path).name
+            for k, v in effective.items()
+        }
+        call = asyncio.create_task(
+            workflow_summary(self.adapter, ctx.settings, graph, sub.controls, names)
+        )
+        stop = asyncio.create_task(ctx.stop.wait())
+        try:
+            await asyncio.wait({call, stop}, return_when=asyncio.FIRST_COMPLETED)
+            return call.result() if call.done() else None
+        finally:
+            call.cancel()
+            stop.cancel()
+            await asyncio.gather(call, stop, return_exceptions=True)
 
     async def after_validation(
         self, c: m.Change, result: Validation, repair: bool

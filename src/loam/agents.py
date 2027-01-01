@@ -204,6 +204,7 @@ class Facility:
         equipment: list[Object],
         must_keep: Object,
         objections: list[Diagnostic],
+        inspection: str | None = None,
     ) -> Object:
         builder = BuilderPrompt(
             self.root,
@@ -213,6 +214,7 @@ class Facility:
             equipment,
             objections,
             must_keep,
+            inspection,
         )
         # start_from is the only builder tool that can replace a file. A failed model
         # attempt cannot advance the next attempt's file or effective controls.

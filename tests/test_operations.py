@@ -795,3 +795,57 @@ async def test_stopping_an_observation_waiting_for_model_capacity_leaves_the_hol
     assert reader.observation(second).usage == []
     assert reader.observation(third).outcome == "completed"
     assert commissioned == ["judge", "judge"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [True, False])
+async def test_builder_sees_effective_workflow_when_inspection_succeeds(
+    project, monkeypatch, available
+):
+    _, reader, _ = project
+    parent, task = start(project, Adapter(), controls={"unit": "px"})
+    await task
+    inspected = []
+    messages = []
+
+    class Inspectable(Adapter):
+        async def inspect_workflow(self, settings, graph, controls, inputs):
+            inspected.append((graph, controls, inputs))
+            if not available:
+                raise RuntimeError("offline")
+            return "size in pixels"
+
+        async def execute(self, ctx, assignment, report):
+            await report.finished(1, "completed", {}, [])
+            return ExecutionResult()
+
+    class Capture(Builder):
+        async def query(self, prompt):
+            messages.append(prompt)
+
+    def file(name):
+        path = reader.root / "private" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(name)
+        return {"location": "project", "path": f"private/{name}"}
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Capture)
+    child, task = start(
+        project,
+        Inspectable(),
+        parent=parent,
+        inputs={"primary": file("original"), "extra": [file("a"), file("b")]},
+        execution={"count": 1, "inputs": {"primary": file("replacement")}},
+    )
+    await task
+    assert reader.change(child).outcome == "completed"
+    assert inspected == [
+        (
+            {"size": 377},
+            {"unit": "px", "policy": "fixed"},
+            {"primary": "replacement", "extra": ["a", "b"]},
+        )
+    ]
+    [prompt] = messages
+    assert '{"size":377}' in prompt and "private/" not in prompt
+    assert ("size in pixels" in prompt) == available
