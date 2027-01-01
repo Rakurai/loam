@@ -3,12 +3,16 @@
 from pathlib import Path, PurePosixPath
 
 
-def project_path(root: Path, relative: str) -> Path:
+def relative_path(relative: str) -> str:
     path = PurePosixPath(relative)
-    if path.is_absolute() or ".." in path.parts or "\\" in relative:
+    if "\0" in relative or path.is_absolute() or ".." in path.parts or "\\" in relative:
         raise ValueError("Expected a project-relative path")
+    return relative
+
+
+def project_path(root: Path, relative: str) -> Path:
     try:
-        target = (root / path).resolve()
+        target = (root / relative_path(relative)).resolve()
     except (OSError, RuntimeError) as exc:
         raise ValueError("Cannot resolve project path") from exc
     if not target.is_relative_to(root):

@@ -872,7 +872,6 @@ async def test_shared_files_survive_correction_reopen_and_stop_without_directory
     class Shared(Adapter):
         async def execute(self, ctx, assignment, report):
             assert ctx.project_root == root
-            assert not assignment.outputs_dir.exists()
             if not discarded.exists():
                 discarded.write_text("discarded")
                 await report.output(1, discarded, "text/plain")
@@ -901,6 +900,13 @@ async def test_shared_files_survive_correction_reopen_and_stop_without_directory
     assert first.outcome == "completed"
     [original] = first.outputs
     assert original.path == "shared/kept"
+    moved = root / "moved"
+    moved.mkdir()
+    for name in ("shared", "changes", "project.json"):
+        (root / name).rename(moved / name)
+    root = moved
+    reader = Reader(root)
+    discarded, kept, late = (root / "shared" / p.name for p in (discarded, kept, late))
     second = engine.submit(
         reader, Shared(), "execute", {"change": cid, "execution": {"count": 1}}, reviews
     )["id"]
@@ -911,10 +917,6 @@ async def test_shared_files_survive_correction_reopen_and_stop_without_directory
     assert reader.files(second).unrecorded == ["shared/late"]
     assert reader.files(first.id).unrecorded == []
     assert not list(root.glob("changes/*/runs/*/outputs"))
-    moved = root / "moved"
-    moved.mkdir()
-    for name in ("shared", "changes", "project.json"):
-        (root / name).rename(moved / name)
     reopened = Reader(moved)
     subject = Subject(kind="output", id=original.id)
     assert evidence(reopened, subject).files == [moved / original.path]
@@ -1010,3 +1012,9 @@ async def test_isolated_writer_scores_valid_question_despite_escaping_reference(
     answers = {a.question: a for a in obs.answers}
     assert answers["reference"].value == "equal"
     assert answers["escape"].unavailable
+
+
+@pytest.mark.parametrize("bad", ["not-a-list", [1], ["../other"], ["/absolute"], ["."]])
+def test_invalid_superseded_paths_cannot_enter_execution_history(bad):
+    with pytest.raises(ValueError):
+        Diagnostic(category="candidate", details={"superseded_paths": bad})

@@ -7,9 +7,20 @@ records can be constructed tersely; identity and acceptance fields are required.
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
+
+from .paths import relative_path
 
 Value = bool | int | float | str
 Outcome = Literal["completed", "failed", "stopped"]
@@ -59,11 +70,36 @@ class PathRef(Model):
 Inputs = dict[str, PathRef | list[PathRef]]
 
 
+def _output_path(value: str) -> str:
+    path = PurePosixPath(value)
+    if not path.parts or path.as_posix() != value:
+        raise ValueError("Expected a project file")
+    return relative_path(value)
+
+
+_excluded = TypeAdapter(list[Annotated[str, AfterValidator(_output_path)]])
+
+
 class Diagnostic(Model):
     category: Literal["candidate", "dependency", "infrastructure", "limit", "stop", "other"]
     message: str = ""
     subject: str | None = None
     details: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def superseded_paths(self) -> list[str]:
+        return _excluded.validate_python(self.details.get("superseded_paths", []), strict=True)
+
+    @superseded_paths.setter
+    def superseded_paths(self, paths: list[str]) -> None:
+        self.details["superseded_paths"] = _excluded.validate_python(paths, strict=True)
+
+    @field_validator("details")
+    @classmethod
+    def _validate_paths(cls, details: dict[str, Any]) -> dict[str, Any]:
+        if "superseded_paths" in details:
+            _excluded.validate_python(details["superseded_paths"], strict=True)
+        return details
 
 
 class DiagnosticRef(Model):

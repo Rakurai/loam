@@ -19,7 +19,7 @@ from .adapter import (
 from .catalog import effective_question
 from .diagnostics import fault, log
 from .job import Item, Job, Judge
-from .paths import project_file
+from .paths import project_file, project_path
 from .scoring import score, subjects
 from .storage import atomic, basis, bindings, copy, diff, now, read_json, uid, write
 
@@ -344,8 +344,7 @@ class Work(Job):
             prior = {self.root / o.path for r in runs for o in r.outputs}
             prior.update(self.root / p for r in runs for p in r.late_files)
             for correction in c.corrections:
-                excluded = correction.cause.details.get("superseded_paths", [])
-                prior.update(self.root / p for p in excluded)
+                prior.update(project_path(self.root, p) for p in correction.cause.superseded_paths)
             path = self.root / "changes" / c.id / "runs" / run.id
             spec = Assignment(
                 b.artifact,
@@ -421,7 +420,7 @@ class Work(Job):
                     target.parent.mkdir(exist_ok=True, parents=True)
                     excluded_paths = [o.path for o in run.outputs] + run.late_files
                     if excluded_paths:
-                        defects[0].details["superseded_paths"] = excluded_paths
+                        defects[0].superseded_paths = excluded_paths
                     path.rename(target)
                     return defects
                 c.diagnostics.append(m.DiagnosticRef(run=run.id))

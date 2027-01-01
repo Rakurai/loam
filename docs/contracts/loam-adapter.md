@@ -33,7 +33,7 @@ Installed adapters are trusted. Loam assigns locations and does not enforce file
 
 ### Values exchanged
 
-Each work call receives `Context` in addition to the arguments above. `?` indicates an optional value. `Path` is a resolved local path, `Bindings` maps input names to paths or ordered lists of paths, and `Object` holds domain data. Diagnostic, Question, Subject, Value and the answer method follow Contract 1.
+Each work call receives `Context` in addition to the arguments above. Loam always supplies the resolved project directory as the required keyword `project_root`. `?` indicates an optional value. `Path` is a resolved local path, `Bindings` maps input names to paths or ordered lists of paths, and `Object` holds domain data. Diagnostic, Question, Subject, Value and the answer method follow Contract 1.
 
 ~~~text
 Context = {project_root: Path, settings: Object, read_paths: [Path], write_paths: [Path],
@@ -105,7 +105,7 @@ Direct outputs map by unique measurement name. Unnamed judgments map by type and
 
 ## 3. Review and manual editing
 
-`prepare` reads the specified file, directory, save or preview into an independent capture. For a child, Loam passes the parent’s artifact and effective controls as `basis`. Omit it for a root. Retain the policy of each unchanged source. Ask for confirmation only for new, changed or ambiguous sources. A preview supplies actual seed values even when the policy comes from the parent. An advanced seed alone does not change the source’s identity.
+`prepare` reads the specified file, directory, save or preview into an independent capture. When importing a directory, resolve each selected member inside it with `loam.paths.project_path` before reading it. For a child, Loam passes the parent’s artifact and effective controls as `basis`. Omit it for a root. Retain the policy of each unchanged source. Ask for confirmation only for new, changed or ambiguous sources. A preview supplies actual seed values even when the policy comes from the parent. An advanced seed alone does not change the source’s identity.
 
 Return the executable file or tree, relevant input associations, proposed controls, companions by role, and field-specific warnings or blockers. Identify what is known and what still needs confirmation. Use no inference or execution. Loam compares the captured executable with the selected basis. No change exists yet.
 
@@ -146,7 +146,7 @@ comfy-opt accepts RFC 6902 JSON Patch against API JSON. For example, [D](example
 
 The control document describes randomness sources and their roles, targets, allowed policies and settings, frozen values and declared data inputs. Common constraints may come from the adapter declaration. Keep actual choices with the candidate. An import or publication requires review of unresolved sources. For an exact edit the supplied controls must fit the result. The adapter reconciles delegated control changes as nodes change, honoring explicit choices. Report a conflict if a shared source cannot vary independently of a locked value. A widget name alone cannot establish a source’s meaning.
 
-Resolve image associations by shared project path, including annotated results. A basename alone cannot identify a file. Identify unavailable inputs and require explicit import of external or legacy files before binding. Changes to configuration or variation policy require a new change. A catalogue of editable optimizer parameters is outside this contract.
+Resolve image associations by shared project path, including annotated results. A basename alone cannot identify a file. If loaders for the same binding conflict, return no executable. The caller must resolve the conflict before approval. Identify unavailable inputs and require explicit import of external or legacy files before binding. Changes to configuration or variation policy require a new change. A catalogue of editable optimizer parameters is outside this contract.
 
 ## 5. Agent access
 

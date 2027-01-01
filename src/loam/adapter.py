@@ -50,7 +50,7 @@ class Context:
     instruction: str = ""
     requested_controls: Object = field(default_factory=dict)
     inputs: Bindings = field(default_factory=dict)
-    project_root: Path | None = None
+    project_root: Path = field(kw_only=True)
 
 
 @dataclass
