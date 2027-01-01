@@ -147,6 +147,51 @@ class ObserveReport(Protocol):
     ) -> None: ...
 
 
+@dataclass(frozen=True)
+class MediaSlot:
+    node: str
+    widget: str
+    kind: Literal["image", "video"]
+    binding: str
+
+
+@dataclass(frozen=True)
+class MediaSaver:
+    node: str
+    kind: Literal["image", "video"]
+    minimum: int = 1
+
+
+@dataclass(frozen=True)
+class MediaFacts:
+    kind: str
+    media_type: str
+    width: int | None = None
+    height: int | None = None
+    duration_seconds: float | None = None
+    codec: str | None = None
+    has_audio: bool | None = None
+    issue: Literal["unsupported", "decoder", "corrupt", "limit"] | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class MediaFrame:
+    content: bytes
+    media_type: str
+    time_seconds: float
+    pts: int
+    time_base: str
+
+
+@runtime_checkable
+class MediaInspector(Protocol):
+    """Bounded read-only inspection of a file authorized by the caller."""
+
+    async def inspect_media(self, path: Path) -> MediaFacts: ...
+    async def media_frame(self, path: Path, time_seconds: float) -> MediaFrame: ...
+
+
 @runtime_checkable
 class WorkflowEditor(Protocol):
     """Optional read-only inspection of a workflow and its submitted samples."""

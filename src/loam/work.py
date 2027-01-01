@@ -19,6 +19,7 @@ from .adapter import (
 from .catalog import effective_question
 from .diagnostics import fault, log
 from .job import Item, Job, Judge
+from .media import text_file
 from .paths import project_file, project_path
 from .scoring import score, subjects
 from .storage import atomic, basis, bindings, copy, diff, now, read_json, uid, write
@@ -254,6 +255,8 @@ class Work(Job):
     async def inspect(self, ctx: Context, sub: m.Submission, candidate: Path) -> str | None:
         """Optional adapter evidence about the inherited workflow. Failure leaves it out."""
         if not isinstance(self.adapter, WorkflowInspector):
+            return None
+        if not await asyncio.to_thread(text_file, candidate):
             return None
         try:
             graph = await asyncio.to_thread(read_json, candidate)

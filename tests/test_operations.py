@@ -364,7 +364,7 @@ async def test_judge_gets_ordered_images_and_questions_without_tools(project, mo
     one, two = reader.root / "target.webp", reader.root / "ref.jpg"
     Image.new("RGBA", (7, 13), (21, 42, 63, 84)).save(one, lossless=True)
     original = one.read_bytes()
-    two.write_bytes(b"two")
+    Image.new("RGB", (4, 3)).save(two)
     observation = Observation(id="o1", adapter=Identity(name="example"), accepted_at=now())
     facility = agents.Facility(reader.root, observation, "judge", {}, asyncio.Event())
     await facility.commission(
@@ -383,7 +383,8 @@ async def test_judge_gets_ordered_images_and_questions_without_tools(project, mo
     assert one.read_bytes() == original and target["media_type"] == "image/png"
     with Image.open(BytesIO(base64.b64decode(target["data"]))) as png, Image.open(one) as webp:
         assert png.format == "PNG" and png.size == webp.size and png.tobytes() == webp.tobytes()
-    assert reference["data"] == "dHdv" and reference["media_type"] == "image/jpeg"
+    assert base64.b64decode(reference["data"]) == two.read_bytes()
+    assert reference["media_type"] == "image/jpeg"
     [entry] = attempts_for(reader, "o1")
     assert entry["images"] == ["Target", "Reference"]
     assert entry["system_prompt"] == "Judge visually"
@@ -467,7 +468,9 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
     write(reader.root, donor)
     (reader.root / donor.artifact).write_text('{"size":128,"color":"red"}')
     image = reader.root / "photo.png"
-    image.write_bytes(b"photo")
+    Image.new("RGB", (4, 3)).save(image)
+    movie = reader.root / "disguised.png"
+    movie.write_bytes(b"\0\0\0\x18ftypmp42")
     schema = {
         "type": "object",
         "properties": {"policy": {"type": "string"}},
@@ -479,7 +482,9 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
             assert self.options.output_format["schema"]["properties"]["controls"] == schema
             [message] = [msg async for msg in prompt]
             label, content, task = message["message"]["content"]
-            assert "photo.png" in label["text"] and content["source"]["data"] == "cGhvdG8="
+            assert "photo.png" in label["text"]
+            assert base64.b64decode(content["source"]["data"]) == image.read_bytes()
+            assert 'contents unseen): ["movie"]' in task["text"]
             assert "ref1: Red kite" in task["text"] and ref not in task["text"]
             lines = task["text"].splitlines()
 
@@ -488,7 +493,7 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
                 return json.loads(line.removeprefix(f"{label}: "))
 
             assert section("Must keep") == {"original": True}
-            assert section("Supplied input names") == ["photo.png"]
+            assert section("Supplied input names") == ["photo.png", "movie"]
             assert section("Controls") == {"policy": "fixed"}
             read = self.options.mcp_servers["loam"]["read_reference"]
             response = await read.handler({"name": "ref1"})
@@ -512,7 +517,10 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
         Edit(),
         parent=parent,
         references=[ref],
-        inputs={"photo.png": {"location": "project", "path": "photo.png"}},
+        inputs={
+            "photo.png": {"location": "project", "path": "photo.png"},
+            "movie": {"location": "project", "path": movie.name},
+        },
     )
     await task
     assert reader.change(cid).outcome == "completed"
@@ -1057,3 +1065,115 @@ async def test_dispatched_construction_settles_late_evidence_on_stop_or_expiry(p
     assert reader.files(run.id).unrecorded == ["late"]
     if expire:
         assert run.diagnostics[-1].category == "limit"
+
+
+@pytest.mark.asyncio
+async def test_read_tool_limits_media_and_unassigned_files(project, monkeypatch):
+    from loam.adapter import AgentAssignment
+    from loam.models import Adapter as Identity
+    from loam.models import Observation
+    from loam.storage import now
+
+    _, reader, _ = project
+    text = reader.root / "description"
+    text.write_text("assigned")
+    movie = reader.root / "clip.txt"
+    movie.write_bytes(b"\0\0\0\x18ftypmp42")
+    decisions = []
+
+    class Inspect(Builder):
+        async def query(self, prompt):
+            hook = self.options.hooks["PreToolUse"][0].hooks[0]
+            for path in (text, movie, reader.root / "project.json"):
+                event = {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Read",
+                    "tool_input": {"file_path": str(path)},
+                }
+                result = await hook(event, None, {})
+                decisions.append(result["hookSpecificOutput"]["permissionDecision"])
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Inspect)
+    observation = Observation(id="o1", adapter=Identity(name="example"), accepted_at=now())
+    facility = agents.Facility(reader.root, observation, "judge", {}, asyncio.Event())
+    await facility.commission(AgentAssignment("review", "Read", [text, movie], [], {}))
+    assert decisions == ["allow", "deny", "deny"]
+
+    class ReadImage(Builder):
+        async def query(self, prompt):
+            async for _ in prompt:
+                pytest.fail("An unsupported movie reached the image transport")
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", ReadImage)
+    with pytest.raises(agents.AgentInfrastructure, match="still"):
+        await facility.commission(
+            AgentAssignment("review", "Inspect", [], [], {}, images=[("Movie", movie)])
+        )
+
+
+@pytest.mark.asyncio
+async def test_mixed_run_preserves_survivors_and_independent_answers(project):
+    from dataclasses import asdict
+
+    from loam.adapter import MediaFacts, MediaSaver
+    from loam.models import Method
+
+    class Mixed(Adapter):
+        async def execute(self, ctx, assignment, report):
+            # Simulate already verified adapter deliveries, including a failed
+            # draw before the first completion and a wholly cached final prompt.
+            routes = [asdict(MediaSaver("3", "video")), asdict(MediaSaver("4", "image"))]
+            video = MediaFacts("video", "video/mp4", duration_seconds=2.0)
+            still = MediaFacts("image", "image/png")
+            cases = [
+                ({"a.png": still}, "3"),
+                ({"b.mp4": video, "b.png": still, "c.png": still}, None),
+                ({"d.mp4": video}, "4"),
+                ({}, "3"),
+            ]
+            for draw, (files, missing) in enumerate(cases, 1):
+                await report.submitted(draw, {"savers": routes})
+                for name, facts in files.items():
+                    path = ctx.project_root / name
+                    path.write_bytes(b"reported by adapter")
+                    await report.output(draw, path, facts.media_type)
+                errors = []
+                if missing:
+                    errors.append(
+                        Diagnostic(
+                            category="other",
+                            message="Missing required saver",
+                            details={"node": missing},
+                        )
+                    )
+                media = {name: asdict(facts) for name, facts in files.items()}
+                await report.finished(
+                    draw, "failed" if errors else "completed", {"media": media}, errors
+                )
+            await report.submitted(5, {"savers": routes})
+            return ExecutionResult(limitation="Cached repeat")
+
+        async def observe(self, ctx, questions, subjects, report):
+            for item in subjects:
+                movie = item.facts["media_type"] == "video/mp4"
+                answer = {"unavailable": "Still only"} if movie else {"value": 0}
+                await report.answer(item.subject, "width", answer, Method())
+
+    _, reader, _ = project
+    q = {"id": "width", "scope": "output", "measurement": "width", "type": "integer"}
+    cid, task = start(project, Mixed(), execution={"count": 5}, rubric={"questions": [q]})
+    await task
+    reopened = Reader(reader.root)
+    [run] = reopened.runs(cid)
+    assert run.outcome == "completed"
+    assert [s.outcome for s in run.samples] == ["failed", "completed", "failed", "failed"]
+    assert run.samples[1].facts["media"]["b.mp4"]["duration_seconds"] == 2.0
+    assert (
+        run.settings["unrealized_submissions"]["5"]["savers"] == run.samples[0].submitted["savers"]
+    )
+    assert [d.details["node"] for d in run.diagnostics] == ["3", "4", "3"]
+    [obs] = reopened.observations()
+    assert obs.outcome == "completed" and len(obs.answers) == len(run.outputs) == 5
+    answers = {a.subject.id: a for a in obs.answers}
+    assert [answers[o.id].value for o in run.outputs] == [0, None, 0, 0, None]
+    assert [a.unavailable for a in obs.answers if a.value is None] == ["Still only"] * 2

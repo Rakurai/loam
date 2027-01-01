@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import json
-import mimetypes
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import SdkMcpTool, SdkPluginConfig, create_sdk_mcp_server, tool
 
+from .media import still_type, workflow_bytes
 from .models import Change, Diagnostic, Inputs
+from .paths import project_file
 from .reader import Reader
-from .storage import bindings, read_json
+from .storage import read_json
 
 LARGE = 24_000
 SYSTEM_PROMPT = """\
@@ -128,20 +129,25 @@ class BuilderPrompt:
         if tools:
             servers["loam"] = create_sdk_mcp_server("loam", tools=tools)
 
-        has_candidate = self._candidate.is_file() and self._candidate.stat().st_size > 0
-        text = self._candidate.read_text() if has_candidate else ""
-        text = _compact(text) if text else ""
+        self.original = workflow_bytes(candidate) if candidate.is_file() else None
+        text = _compact(self.original.decode()) if self.original else ""
         self.large = len(text) > LARGE
         self.servers: dict[str, Any] = servers
-        self.images: list[tuple[str, Path]] = (
-            [] if objections else _images(self._root, change.submission.inputs)
-        )
+        self.images: list[tuple[str, Path]] = []
+        unseen: list[str] = []
+        if not objections:
+            self.images, unseen = _images(self._root, change.submission.inputs)
         self.system_prompt: str = "\n\n".join([SYSTEM_PROMPT, *guidance])
         self.prompt: str = (
             _correction(objections, change.submission.inputs)
             if objections
             else self._assignment(change, is_new, new_workflow, text, must_keep, inspection)
         )
+
+        if unseen:
+            self.prompt += "\nInputs without a readable still (contents unseen): " + json.dumps(
+                unseen
+            )
 
     def _assignment(
         self,
@@ -212,7 +218,7 @@ class BuilderPrompt:
                     self._controls.clear()
                     self._controls.update({**effective, **self._operator})
                 else:
-                    text = self._templates[name].read_text()
+                    text = workflow_bytes(self._templates[name]).decode()
                     self._controls.clear()
                     self._controls.update(self._operator)
             except (OSError, ValueError, TypeError, KeyError):
@@ -247,7 +253,7 @@ class BuilderPrompt:
         artifact = self._references[name].artifact
         if not artifact:
             raise ValueError("no retained artifact")
-        return (self._root / artifact).read_text()
+        return workflow_bytes(self._root / artifact).decode()
 
     def _describe(self, name: str) -> str:
         source = self._references[name]
@@ -260,15 +266,20 @@ def _failure(message: str) -> dict[str, Any]:
     return {"is_error": True, "content": [{"type": "text", "text": message}]}
 
 
-def _images(root: Path, inputs: Inputs) -> list[tuple[str, Path]]:
-    """Labelled existing image files from the bound inputs; list values get ordinals."""
+def _images(root: Path, inputs: Inputs) -> tuple[list[tuple[str, Path]], list[str]]:
+    """Label each ordinal, preserving names even when no image can be attached."""
     found: list[tuple[str, Path]] = []
-    for label, bound in bindings(root, inputs).items():
-        paths = bound if isinstance(bound, list) else [bound]
-        for i, path in enumerate(paths, 1):
-            if (mimetypes.guess_type(path.name)[0] or "").startswith("image/") and path.is_file():
-                found.append((f"{label} {i}" if isinstance(bound, list) else label, path))
-    return found
+    unseen: list[str] = []
+    for name, bound in inputs.items():
+        refs = bound if isinstance(bound, list) else [bound]
+        for i, ref in enumerate(refs, 1):
+            label = f"{name} {i}" if isinstance(bound, list) else name
+            path = project_file(root, ref.path) if ref.location == "project" else Path(ref.path)
+            if path and still_type(path):
+                found.append((label, path))
+            else:
+                unseen.append(label)
+    return found, unseen
 
 
 def _compact(text: str) -> str:

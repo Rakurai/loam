@@ -44,7 +44,7 @@ Return at least one error on refusal. Name the affected request field with dotte
 | `stream(project)` | Project activity and history over Server-Sent Events (SSE). |
 | `stop(project, id)` | Request the scoped stop in section 5. Return the IDs signaled. |
 
-Opening an existing project, reading evidence and summarizing answers use the reader directly. No service call is required for those operations. Discovery and review calls return their results directly. Only Change, Execute and Observe enqueue project work.
+Opening an existing project, reading evidence and summarizing answers use the reader directly. Optional media inspection uses the [installed adapter](loam-adapter.md#optional-media-inspection) on an authorized local path. No media bodies travel through these calls. No service call is required for those operations. Discovery and review calls return their results directly. Only Change, Execute and Observe enqueue project work.
 
 ## 3. Review and approval
 

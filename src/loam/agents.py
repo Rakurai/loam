@@ -10,7 +10,6 @@ import asyncio
 import base64
 import dataclasses
 import json
-import mimetypes
 import os
 import re
 import time
@@ -27,8 +26,10 @@ from claude_agent_sdk import (
     ClaudeSDKClient,
     ClaudeSDKError,
     EffortLevel,
-    PermissionResultAllow,
-    PermissionResultDeny,
+    HookContext,
+    HookInput,
+    HookJSONOutput,
+    HookMatcher,
     ResultError,
     ResultMessage,
     SystemMessage,
@@ -42,7 +43,7 @@ from pydantic import TypeAdapter
 from .adapter import AgentAssignment, Object
 from .builder import BuilderPrompt
 from .diagnostics import log as logger
-from .media import inference_image
+from .media import inference_image, still_type, text_file
 from .models import Change, Diagnostic, Record, Usage
 
 _THINKING = TypeAdapter(ThinkingConfig)
@@ -83,7 +84,9 @@ class _Attempt:
 
 
 def _image_source(path: Path) -> Object:
-    media_type = mimetypes.guess_type(path.name)[0] or "image/png"
+    media_type = still_type(path)
+    if not media_type:
+        raise AgentInfrastructure("Only readable still images can be attached to inference.")
     try:
         content, media_type = inference_image(path.read_bytes(), media_type)
     except (OSError, ValueError) as exc:
@@ -173,8 +176,14 @@ class Facility:
 
     async def commission(self, assignment: AgentAssignment) -> dict[str, Any]:
         prompt = assignment.instructions
-        if assignment.files:
-            prompt += "\nFiles to examine using Read:\n" + "\n".join(map(str, assignment.files))
+        readable = []
+        for path in assignment.files:
+            if await asyncio.to_thread(text_file, path):
+                readable.append(path)
+            else:
+                prompt += f"\nUnavailable for text inspection: {path.name}"
+        if readable:
+            prompt += "\nFiles to examine using Read:\n" + "\n".join(map(str, readable))
         servers: Object = {}
         for entry in assignment.tools:
             if entry.get("effect", "read") != "read":
@@ -190,7 +199,7 @@ class Facility:
             prompt,
             assignment.system_prompt,
             assignment.result_schema,
-            assignment.files,
+            readable,
             servers,
             assignment.images,
         )
@@ -206,7 +215,8 @@ class Facility:
         objections: list[Diagnostic],
         inspection: str | None = None,
     ) -> Object:
-        builder = BuilderPrompt(
+        builder = await asyncio.to_thread(
+            BuilderPrompt,
             self.root,
             change,
             candidate,
@@ -218,7 +228,7 @@ class Facility:
         )
         # start_from is the only builder tool that can replace a file. A failed model
         # attempt cannot advance the next attempt's file or effective controls.
-        original = candidate.read_bytes() if candidate.is_file() else None
+        original = builder.original
         initial_controls = deepcopy(controls)
 
         def restore() -> None:
@@ -235,7 +245,7 @@ class Facility:
             builder.prompt,
             builder.system_prompt,
             builder.schema,
-            [],
+            [candidate] if builder.large else [],
             builder.servers,
             images=builder.images,
             cwd=candidate.parent,
@@ -317,17 +327,24 @@ class Facility:
             "ENABLE_TOOL_SEARCH": "false",
             "API_MAX_RETRIES": "0",
         }
-        # Builder reads use SDK defaults. Separate commissions may name external files.
         readable = {p.resolve() for p in call.allowed}
-        builtins = ["Read"] if readable or (call.builder and call.builder.large) else []
+        builtins = ["Read"] if readable else []
         skills = call.builder.skills if call.builder else []
         if skills:
             builtins.append("Skill")
 
-        async def permit(name: str, args: Object, _ctx: Any) -> Any:
-            if name == "Read" and (cwd / str(args.get("file_path", ""))).resolve() not in readable:
-                return PermissionResultDeny(message="Read only the assigned file.")
-            return PermissionResultAllow()
+        async def permit(event: HookInput, _id: str | None, _ctx: HookContext) -> HookJSONOutput:
+            if event["hook_event_name"] != "PreToolUse" or event["tool_name"] != "Read":
+                return {}
+            path = (cwd / str(event["tool_input"].get("file_path", ""))).resolve()
+            allowed = path in readable and await asyncio.to_thread(text_file, path)
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow" if allowed else "deny",
+                    "permissionDecisionReason": "Read only assigned text files.",
+                }
+            }
 
         thinking, effort = _reasoning(call.role)
         opts = ClaudeAgentOptions(
@@ -340,7 +357,9 @@ class Facility:
             allowed_tools=[f"mcp__{n}__*" for n in call.servers],
             mcp_servers=call.servers,
             strict_mcp_config=True,
-            can_use_tool=None if call.builder else permit,
+            hooks={"PreToolUse": [HookMatcher(matcher="^Read$", hooks=[permit])]}
+            if readable
+            else None,
             model=self.model,
             max_turns=None if cap is None else int(cap) - used,
             resume=self._sessions.get(key),
