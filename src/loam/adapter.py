@@ -162,6 +162,19 @@ class MediaSaver:
     minimum: int = 1
 
 
+type MediaIssue = Literal[
+    "unsupported", "decoder", "corrupt", "limit", "busy", "cancelled", "unavailable"
+]
+
+
+class MediaFrameError(ValueError):
+    """Frame extraction failed with an operation-specific reason."""
+
+    def __init__(self, issue: MediaIssue, reason: str):
+        super().__init__(reason)
+        self.issue = issue
+
+
 @dataclass(frozen=True)
 class MediaFacts:
     kind: str
@@ -171,7 +184,7 @@ class MediaFacts:
     duration_seconds: float | None = None
     codec: str | None = None
     has_audio: bool | None = None
-    issue: Literal["unsupported", "decoder", "corrupt", "limit"] | None = None
+    issue: MediaIssue | None = None
     reason: str | None = None
 
 

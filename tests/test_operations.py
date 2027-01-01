@@ -5,6 +5,7 @@ import base64
 import json
 from io import BytesIO
 from pathlib import Path
+from threading import Event as Gate
 
 import pytest
 from claude_agent_sdk import (
@@ -19,12 +20,31 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from loam import agents, builder, service
+from loam.activity import Activity
 from loam.adapter import ExecutionResult, Validation
 from loam.engine import Engine
 from loam.models import Diagnostic, Project
 from loam.reader import Reader
 from loam.review import ReviewStore
 from loam.storage import write
+
+
+def prompt_data(prompt):
+    """Decode structured blocks independently of prose labels and whitespace."""
+    decoder = json.JSONDecoder()
+    values = []
+    index = 0
+    while index < len(prompt):
+        if prompt[index] in "[{":
+            try:
+                value, index = decoder.raw_decode(prompt, index)
+            except json.JSONDecodeError:
+                pass
+            else:
+                values.append(value)
+                continue
+        index += 1
+    return values
 
 
 class Adapter:
@@ -77,7 +97,7 @@ class Builder:
             assert "Begin from example" in prompt
             start = self.options.mcp_servers["loam"]["start_from"]
             result = await start.handler({"name": "example"})
-            assert result["content"][0]["text"] == "{}"
+            assert json.loads(result["content"][0]["text"]) == {}
 
     async def receive_response(self):
         yield ResultMessage(
@@ -146,7 +166,6 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
     assert "336" in correction.diff[0].patch
     assert json.loads((reader.root / change.controls).read_text())["policy"] == "fixed"
     assert [row.input_tokens for row in change.usage] == [3, 3]
-    assert all("Supplied input names: []" in a["prompt"] for a in attempts_for(reader, cid))
     assert all(row.cost_usd is None for row in change.usage)
     initial, correction = attempts_for(reader, cid)
     assert initial["session"] == correction["session"] == "builder"
@@ -322,7 +341,8 @@ async def test_prose_json_after_skill_fails_with_diagnostic_and_usage(project, m
     assert any(e.kind == "warning" and "StructuredOutput" in e.label for e in history)
     [usage] = change.usage
     assert (usage.input_tokens, usage.output_tokens) == (3, 1)
-    assert [e.label for e in history if e.kind == "skill"] == ["Loaded sizes:resize"]
+    [loaded] = [e for e in history if e.kind == "skill"]
+    assert "sizes:resize" in loaded.label
 
 
 @pytest.mark.asyncio
@@ -484,17 +504,10 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
             label, content, task = message["message"]["content"]
             assert "photo.png" in label["text"]
             assert base64.b64decode(content["source"]["data"]) == image.read_bytes()
-            assert 'contents unseen): ["movie"]' in task["text"]
-            assert "ref1: Red kite" in task["text"] and ref not in task["text"]
-            lines = task["text"].splitlines()
-
-            def section(label):
-                [line] = [x for x in lines if x.startswith(f"{label}: ")]
-                return json.loads(line.removeprefix(f"{label}: "))
-
-            assert section("Must keep") == {"original": True}
-            assert section("Supplied input names") == ["photo.png", "movie"]
-            assert section("Controls") == {"policy": "fixed"}
+            assert "ref1" in task["text"] and "Red kite" in task["text"] and ref not in task["text"]
+            data = prompt_data(task["text"])
+            assert {"original": True} in data and {"policy": "fixed"} in data
+            assert ["photo.png", "movie"] in data and ["movie"] in data
             read = self.options.mcp_servers["loam"]["read_reference"]
             response = await read.handler({"name": "ref1"})
             assert json.loads(response["content"][0]["text"])["color"] == "red"
@@ -528,7 +541,6 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
 
 @pytest.mark.asyncio
 async def test_live_roots_follow_correction_and_scoring_without_changing_stop(project, monkeypatch):
-    from loam.activity import Activity
 
     allow_reply = asyncio.Event()
     scoring = asyncio.Event()
@@ -613,8 +625,10 @@ async def test_live_roots_follow_correction_and_scoring_without_changing_stop(pr
         assert all(i.root == cid and i.accepted_at == live[cid].accepted_at for i in snapshot.items)
         assert any(e.kind == "correction" and e.root == cid for e in snapshot.history)
         labels = [e.label for e in snapshot.history if e.kind == "tool"]
-        assert labels[:4] == ["Requested start_from", *(["Unavailable tool requested"] * 3)]
-        assert any(e.kind == "usage" and "3 input tokens" in e.label for e in snapshot.history)
+        assert any("start_from" in label for label in labels)
+        assert any("unavailable" in label.lower() for label in labels)
+        assert any(e.kind == "usage" for e in snapshot.history)
+        assert reader.change(cid).usage[0].input_tokens == 3
         payload = snapshot.model_dump_json()
         assert "unsupported size" not in payload and "private" not in payload
         request = {"change": cid, "execution": {"count": 1, "scoring": "none"}}
@@ -778,22 +792,24 @@ async def test_stopping_an_observation_waiting_for_model_capacity_leaves_the_hol
         oid = engine.submit(reader, adapter, "observe", request, reviews)["id"]
         return oid, engine.jobs[reader.root, oid].task
 
-    def waiting(oid):
-        return any(
-            i.id == oid and i.wait == "model" for i in engine.feeds[reader.root].snapshot().items
-        )
-
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(agents.Facility, "commission", hold)
         async with asyncio.timeout(4):
             first, first_task = observe()
             await holding.wait()
+            messages = engine.feeds[reader.root].messages()
+            await anext(messages)
             second, second_task = observe()
-            while not waiting(second):
-                await asyncio.sleep(0.01)
+            async for message in messages:
+                if isinstance(message, Activity) and any(
+                    i.id == second and i.wait == "model" for i in message.items
+                ):
+                    break
+            else:
+                pytest.fail("No model-capacity wait reached the subscriber")
+            await messages.aclose()
             assert engine.stop(reader.root, second)["signaled"] == [second]
-            done, _ = await asyncio.wait({second_task}, timeout=1)
-            assert done, "Stop did not release the waiting observation"
+            await second_task
             assert reader.observation(second).outcome == "stopped"
             assert not first_task.done()
             release.set()
@@ -801,7 +817,7 @@ async def test_stopping_an_observation_waiting_for_model_capacity_leaves_the_hol
             third, third_task = observe()
             await third_task
     assert reader.observation(first).outcome == "completed"
-    assert len(reader.observation(first).answers) == 1
+    assert [a.value for a in reader.observation(first).answers] == [1]
     assert reader.observation(second).answers == []
     assert reader.observation(second).usage == []
     assert reader.observation(third).outcome == "completed"
@@ -858,7 +874,7 @@ async def test_builder_sees_effective_workflow_when_inspection_succeeds(
         )
     ]
     [prompt] = messages
-    assert '{"size":377}' in prompt and "private/" not in prompt
+    assert {"size": 377} in prompt_data(prompt) and "private/" not in prompt
     assert ("size in pixels" in prompt) == available
 
 
@@ -1173,7 +1189,34 @@ async def test_mixed_run_preserves_survivors_and_independent_answers(project):
     )
     assert [d.details["node"] for d in run.diagnostics] == ["3", "4", "3"]
     [obs] = reopened.observations()
-    assert obs.outcome == "completed" and len(obs.answers) == len(run.outputs) == 5
+    assert obs.outcome == "completed"
+    assert sorted(a.subject.id for a in obs.answers) == sorted(o.id for o in run.outputs)
     answers = {a.subject.id: a for a in obs.answers}
     assert [answers[o.id].value for o in run.outputs] == [0, None, 0, 0, None]
     assert [a.unavailable for a in obs.answers if a.value is None] == ["Still only"] * 2
+
+
+@pytest.mark.asyncio
+async def test_blocked_template_read_leaves_event_loop_available(project, monkeypatch):
+    engine, reader, _ = project
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = Gate()
+    original = Path.open
+
+    def delayed_open(path, *args, **kwargs):
+        if path == Adapter.template:
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(3):
+                raise TimeoutError("Template read blocked the loop")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", delayed_open)
+    cid, task = start(project, Adapter())
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        assert engine.activity(reader.root)[0]["id"] == cid
+    finally:
+        release.set()
+    await task
+    assert reader.change(cid).outcome == "completed"

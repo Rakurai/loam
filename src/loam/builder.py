@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from copy import deepcopy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from claude_agent_sdk import SdkMcpTool, SdkPluginConfig, create_sdk_mcp_server, tool
@@ -195,6 +197,19 @@ class BuilderPrompt:
         message = "\n".join(line for line in lines if line.strip() and not line.endswith(": "))
         return f"{new_workflow}\n\n{message}" if is_new and new_workflow else message
 
+    def _stage_start(self, name: str, staged: Path) -> tuple[str, dict[str, Any]]:
+        if name in self._references:
+            text = self._reference(name)
+            path = self._references[name].controls
+            if not path:
+                raise ValueError("no retained controls")
+            controls = read_json(self._root / path)
+        else:
+            text = workflow_bytes(self._templates[name]).decode()
+            controls = {}
+        staged.write_text(text)
+        return _compact(text), controls
+
     def _start_from_tool(self, names: list[str]) -> SdkMcpTool[Any]:
         @tool(
             "start_from",
@@ -209,22 +224,16 @@ class BuilderPrompt:
         async def start_from(args: dict[str, Any]) -> dict[str, Any]:
             name = args["name"]
             try:
-                if name in self._references:
-                    text = self._reference(name)
-                    path = self._references[name].controls
-                    if not path:
-                        raise ValueError("no retained controls")
-                    effective = read_json(self._root / path)
-                    self._controls.clear()
-                    self._controls.update({**effective, **self._operator})
-                else:
-                    text = workflow_bytes(self._templates[name]).decode()
-                    self._controls.clear()
-                    self._controls.update(self._operator)
+                # A cancelled read must never overwrite the candidate after rollback.
+                with TemporaryDirectory(dir=self._candidate.parent) as folder:
+                    staged = Path(folder) / "candidate"
+                    compact, controls = await asyncio.to_thread(self._stage_start, name, staged)
+                    staged.replace(self._candidate)
             except (OSError, ValueError, TypeError, KeyError):
                 return _failure(f"Cannot start from {name}. Check the source.")
-            self._candidate.write_text(text)
-            return {"content": [{"type": "text", "text": _compact(text)}]}
+            self._controls.clear()
+            self._controls.update({**controls, **self._operator})
+            return {"content": [{"type": "text", "text": compact}]}
 
         return start_from
 
@@ -242,10 +251,10 @@ class BuilderPrompt:
         async def read_reference(args: dict[str, Any]) -> dict[str, Any]:
             name = args["name"]
             try:
-                text = self._reference(name)
+                text = await asyncio.to_thread(lambda: _compact(self._reference(name)))
             except (OSError, ValueError, TypeError, KeyError):
                 return _failure(f"Cannot read {name}. Check the source.")
-            return {"content": [{"type": "text", "text": _compact(text)}]}
+            return {"content": [{"type": "text", "text": text}]}
 
         return read_reference
 

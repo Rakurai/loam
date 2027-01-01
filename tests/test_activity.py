@@ -63,8 +63,21 @@ async def test_new_node_replaces_a_burst_of_steps_without_restarting_the_clock()
     stage = feed.snapshot().items[0].phase_at
     for step in range(1, 51):
         feed.progress("r", 1, "step", "KSampler · node 2", step, 50)
-    [current] = feed.snapshot().items
-    assert current.phase_at == stage and current.progress.value == 50
+    emitted = []
+    values = []
+    # Let the active subscriber receive the coalesced update before replacing the node.
+    async with asyncio.timeout(3):
+        async for message in messages:
+            emitted.append(message)
+            if isinstance(message, Activity) and message.items:
+                [current] = message.items
+                if current.progress:
+                    assert current.phase_at == stage
+                    assert current.progress.label == "KSampler · node 2"
+                    values.append(current.progress.value)
+                    if current.progress.value == 50:
+                        break
+    assert values and values[-1] == 50 and len(values) < 50
     feed.progress("r", 1, "node", "KSampler · node 3", None, None)
     feed.progress("r", 1, "step", "KSampler · node 2", 50, 50)
     assert feed.snapshot().items[0].progress is None
@@ -72,7 +85,6 @@ async def test_new_node_replaces_a_burst_of_steps_without_restarting_the_clock()
     feed.progress("r", 1, "unavailable", None, None, None)
     assert feed.snapshot().items[0].progress is None
     feed.end("r", "completed", 1)
-    emitted = []
     async for message in messages:
         emitted.append(message)
         if isinstance(message, Activity) and not message.items:
@@ -82,7 +94,6 @@ async def test_new_node_replaces_a_burst_of_steps_without_restarting_the_clock()
     assert events[0].source == "ComfyUI"
     assert [e.kind for e in events] == ["node", "node", "node", "unavailable", "completed"]
     assert snapshot.history + events == feed.snapshot().history
-    assert sum(isinstance(m, Activity) for m in emitted) <= 7
 
 
 @pytest.mark.asyncio

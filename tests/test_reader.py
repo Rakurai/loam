@@ -87,7 +87,7 @@ def test_file_presence(comfy: Reader):
     moved = png.with_name("other.png")
     png.rename(moved)
     f = comfy.files("r2")
-    assert f.missing == ["f2"] and len(f.unrecorded) == 1
+    assert f.missing == ["f2"] and f.unrecorded == [moved.relative_to(comfy.root).as_posix()]
     assert comfy.output("f2").id == "f2"
     assert comfy.answer("a2").value == 16
 

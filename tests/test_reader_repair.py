@@ -29,14 +29,13 @@ def edit(path: Path, **changes) -> None:
 
 def test_default_reader_sees_new_files_but_snapshot_waits_for_refresh(program: Path):
     live, frozen = Reader(program), Reader(program, snapshot=True)
-    assert len(frozen.observations()) == len(live.observations())
-    before = len(live.observations())
+    before = set(ids(frozen.observations()))
     obs = json.loads((program / "observations/o1.json").read_text())
     (program / "observations/o9.json").write_text(json.dumps(dict(obs, id="o9")))
-    assert len(live.observations()) == before + 1
-    assert len(frozen.observations()) == before
+    assert set(ids(live.observations())) == before | {"o9"}
+    assert set(ids(frozen.observations())) == before
     frozen.refresh()
-    assert len(frozen.observations()) == before + 1
+    assert set(ids(frozen.observations())) == before | {"o9"}
 
 
 def test_snapshot_reads_each_record_once(program: Path):

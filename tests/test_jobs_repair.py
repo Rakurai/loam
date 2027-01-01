@@ -1,4 +1,5 @@
 import asyncio
+import json
 import shutil
 from pathlib import Path
 
@@ -63,16 +64,17 @@ def test_failed_acceptance_keeps_handle_and_leaves_no_job(world, monkeypatch):
         fail_change_writes(monkeypatch, failing)
         with pytest.raises(OSError):
             accept(engine, reader, reviews)
-        assert not engine.jobs
+        assert not engine.activity(reader.root)
         seeded = {x.name for x in (EX / "comfy/changes").iterdir()}
         assert {x.name for x in (reader.root / "changes").iterdir()} == seeded
         reviews.get(reader.root, "h", None)
         failing[0] = False
         change_id = accept(engine, reader, reviews)
-        assert (reader.root, change_id) in engine.jobs
+        assert engine.activity(reader.root)[0]["id"] == change_id
         with pytest.raises(Refused):
             reviews.get(reader.root, "h", None)
-        assert (reader.root / "changes" / change_id / "companions/source/workflow.json").exists()
+        source = reader.root / reader.change(change_id).submission.source["path"]
+        assert json.loads(source.read_text()) == {}
         engine.jobs[reader.root, change_id].task.cancel()
 
     asyncio.run(scenario())
@@ -89,12 +91,11 @@ def test_terminal_write_failure_is_retried_in_memory(world, monkeypatch):
         failing = [True]
         fail_change_writes(monkeypatch, failing)
         job.finish(item, "completed")
-        assert item.outcome == "completed" and (reader.root, change_id) in engine.jobs
         assert engine.activity(reader.root)[0]["id"] == change_id
         assert Reader(reader.root).change(change_id).outcome is None
         failing[0] = False
         job.flush()
-        assert not engine.jobs
+        assert not engine.activity(reader.root)
         assert Reader(reader.root).change(change_id).outcome == "completed"
         job.task.cancel()
 
@@ -103,11 +104,12 @@ def test_terminal_write_failure_is_retried_in_memory(world, monkeypatch):
 
 def test_configure_merges_partial_values_and_validates_counts():
     engine = Engine({})
+    turns = engine.limits()["defaults"]["agent_turns"]
     engine.configure({"limits": {"defaults": {"seconds": 60}}, "models": {"judge": "j"}})
     engine.configure({"limits": {"defaults": {"correction_rounds": 0}}, "models": {"builder": "b"}})
     limits = engine.limits()["defaults"]
     assert limits["seconds"] == 60 and limits["correction_rounds"] == 0
-    assert limits["agent_turns"] == 32
+    assert limits["agent_turns"] == turns
     assert engine.models()["judge"] == "j" and engine.models()["builder"] == "b"
     for bad in (
         {"seconds": 0},
