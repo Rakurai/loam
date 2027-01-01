@@ -160,7 +160,8 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
 
 
 @pytest.mark.asyncio
-async def test_expiry_during_attached_scoring_ends_both_records(project):
+async def test_expiry_during_attached_scoring_ends_both_records(project, monkeypatch):
+    monkeypatch.setattr("loam.job.EXECUTION_SETTLEMENT_SECONDS", 0)
     scoring = asyncio.Event()
 
     class Busy(Adapter):
@@ -189,6 +190,7 @@ async def test_expiry_during_attached_scoring_ends_both_records(project):
     assert observation.outcome == "failed"
     assert observation.diagnostics[-1].category == "limit"
     assert reader.run(run.id).samples[0].outcome == "completed"
+    assert "unconfirmed" in reader.run(run.id).limitation
     assert not engine.activity(reader.root)
 
 
@@ -921,7 +923,7 @@ async def test_shared_files_survive_correction_reopen_and_stop_without_directory
     subject = Subject(kind="output", id=original.id)
     assert evidence(reopened, subject).files == [moved / original.path]
     (moved / original.path).unlink()
-    (moved / original.path).symlink_to(outside)
+    (moved / original.path).symlink_to(discarded)
     assert reopened.files(first.id).missing == [original.id]
     assert evidence(reopened, subject).files == []
 
@@ -1018,3 +1020,40 @@ async def test_isolated_writer_scores_valid_question_despite_escaping_reference(
 def test_invalid_superseded_paths_cannot_enter_execution_history(bad):
     with pytest.raises(ValueError):
         Diagnostic(category="candidate", details={"superseded_paths": bad})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire", [False, True])
+async def test_dispatched_construction_settles_late_evidence_on_stop_or_expiry(project, expire):
+    dispatched = asyncio.Event()
+
+    class Pending(Adapter):
+        async def execute(self, ctx, assignment, report):
+            await report.submitted(1, {"prompt_id": "known"})
+            if not expire:
+                ctx.queued(True)
+            dispatched.set()
+            await ctx.stop.wait()
+            ctx.queued(False)
+            late = ctx.project_root / "late"
+            late.write_text("unscored")
+            await report.late(1, late)
+            return ExecutionResult()
+
+    engine, reader, _ = project
+    cid, task = start(project, Pending(), execution={"count": 1})
+    async with asyncio.timeout(3):
+        await dispatched.wait()
+        if expire:
+            engine.jobs[reader.root, cid].limits["seconds"] = 0
+        else:
+            assert engine.stop(reader.root, cid)["signaled"] == [cid]
+        await task
+    [run] = reader.runs(cid)
+    assert run.outcome == ("failed" if expire else "stopped")
+    assert reader.change(cid).outcome == ("completed" if expire else "stopped")
+    assert run.settings["unrealized_submissions"]["1"] == {"prompt_id": "known"}
+    assert run.samples == [] and run.outputs == []
+    assert reader.files(run.id).unrecorded == ["late"]
+    if expire:
+        assert run.diagnostics[-1].category == "limit"

@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 
 type Item = m.Change | m.Run | m.Observation
 
+# Allow a dispatched adapter to cancel a known target and report late evidence.
+EXECUTION_SETTLEMENT_SECONDS = 6.0
+
 
 class Job:
     def __init__(self, engine: Engine, r: Reader, a: Adapter, primary: Item, limits: Object):
@@ -46,6 +49,7 @@ class Job:
         self.start = 0.0
         self.busy: set[str] = set()
         self.expired = False
+        self.execution: asyncio.Timeout | None = None
 
     def publish(self, item: Item) -> None:
         write(self.root, item)
@@ -218,6 +222,16 @@ class Job:
         if self.signals[item.id].is_set():
             raise asyncio.CancelledError()
 
+    def settle_execution(self) -> bool:
+        """Bound cooperative cleanup once, independently of capacity accounting."""
+        if self.execution is None:
+            return False
+        if self.execution.when() is None:
+            self.execution.reschedule(
+                asyncio.get_running_loop().time() + EXECUTION_SETTLEMENT_SECONDS
+            )
+        return True
+
     async def watch(self) -> None:
         while self.live.keys() - self.pending.keys():
             if self.remaining() <= 0:
@@ -226,9 +240,10 @@ class Job:
                     signal.set()
                     self.feed.phase(key, "stopping", "Stopping · time limit")
                 self.dirty.set()
-                for task in (self.observing, self.task):
-                    if task:
-                        task.cancel()
+                if self.observing:
+                    self.observing.cancel()
+                if self.task and not self.settle_execution():
+                    self.task.cancel()
                 return
             await asyncio.sleep(0.1)
 

@@ -23,6 +23,6 @@ def project_path(root: Path, relative: str) -> Path:
 def project_file(root: Path, relative: str) -> Path | None:
     try:
         target = project_path(root, relative)
-        return target if target.is_file() else None
+        return target if target == root / relative and target.is_file() else None
     except (ValueError, OSError):
         return None

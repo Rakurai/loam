@@ -368,8 +368,14 @@ class Work(Job):
             else:
                 if blockers:
                     c.diagnostics.extend(d for d in blockers if d not in c.diagnostics)
+                settlement = asyncio.timeout(None)
                 try:
-                    res = await self.adapter.execute(ctx, spec, report)
+                    async with settlement:
+                        self.execution = settlement
+                        try:
+                            res = await self.adapter.execute(ctx, spec, report)
+                        finally:
+                            self.execution = None
                     run.limitation = res.limitation
                     if res.limitation:
                         self.feed.event(
@@ -378,12 +384,16 @@ class Work(Job):
                     if res.diagnostic:
                         run.diagnostics.append(res.diagnostic)
                 except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - keep failures scoped to the adapter or operation
-                    if self.expired:
-                        run.diagnostics.append(
-                            m.Diagnostic(category="limit", message="Work allowance exhausted")
-                        )
-                    elif not ctx.stop.is_set():
+                    if not ctx.stop.is_set():
                         run.diagnostics.append(fault("Execution", run.id, exc))
+                    elif settlement.expired():
+                        run.limitation = "Cancellation unconfirmed. External work may still finish."
+                if self.expired and not any(
+                    isinstance(d, m.Diagnostic) and d.category == "limit" for d in run.diagnostics
+                ):
+                    run.diagnostics.append(
+                        m.Diagnostic(category="limit", message="Work allowance exhausted")
+                    )
             for sample in run.samples:
                 if sample.outcome is None:
                     sample.outcome = "failed"

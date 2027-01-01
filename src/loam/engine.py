@@ -128,6 +128,8 @@ class Engine:
                 job.finish(item, "stopped")
                 if job.task and not job.pending:
                     job.task.cancel()
+            elif isinstance(item, (m.Change, m.Run)) and job.settle_execution():
+                continue
             elif isinstance(item, m.Change) and target not in job.busy and job.task:
                 job.task.cancel()
             elif isinstance(item, m.Observation):
