@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -71,6 +72,29 @@ def installed_skills(plugins: list[Path]) -> list[str]:
     return names
 
 
+@dataclass
+class BuilderHistory:
+    """Track batches on the current working copy within one builder session."""
+
+    basis: str = ""
+    applied: list[int] = field(default_factory=list)
+    count: int = 0
+    targets: list[str] = field(default_factory=list)
+
+    def record(
+        self, number: int, start: str | None, ops: list[dict[str, Any]], rejected: bool
+    ) -> None:
+        if start:
+            self.basis = start
+            self.applied.clear()
+        self.count = len(ops)
+        self.targets = [
+            op["path"] for op in ops if isinstance(op, dict) and isinstance(op.get("path"), str)
+        ]
+        if not rejected:
+            self.applied.append(number)
+
+
 class BuilderPrompt:
     def __init__(
         self,
@@ -81,8 +105,10 @@ class BuilderPrompt:
         equipment: list[dict[str, Any]],
         objections: list[Diagnostic],
         must_keep: dict[str, Any],
+        history: BuilderHistory,
         inspection: str | None = None,
     ) -> None:
+        self.started_from: str | None = None
         self._root = Path(root)
         self._candidate = Path(candidate)
         self._controls = controls
@@ -141,7 +167,7 @@ class BuilderPrompt:
             self.images, unseen = _images(self._root, change.submission.inputs)
         self.system_prompt: str = "\n\n".join([SYSTEM_PROMPT, *guidance])
         self.prompt: str = (
-            _correction(objections, change.submission.inputs)
+            _correction(objections, change.submission.inputs, history, text)
             if objections
             else self._assignment(change, is_new, new_workflow, text, must_keep, inspection)
         )
@@ -231,6 +257,8 @@ class BuilderPrompt:
                     staged.replace(self._candidate)
             except (OSError, ValueError, TypeError, KeyError):
                 return _failure(f"Cannot start from {name}. Check the source.")
+            kind = "reference" if name in self._references else "template"
+            self.started_from = f"{kind} {name}"
             self._controls.clear()
             self._controls.update({**controls, **self._operator})
             return {"content": [{"type": "text", "text": compact}]}
@@ -298,16 +326,41 @@ def _compact(text: str) -> str:
         return text
 
 
-def _correction(objections: list[Diagnostic], inputs: Inputs) -> str:
+def _missing_targets(text: str, paths: list[str]) -> list[str]:
+    """Identify absent top-level JSON keys without interpreting adapter-specific bindings."""
+    try:
+        document = json.loads(text)
+    except ValueError:
+        return []
+    if not isinstance(document, dict):
+        return []
+    roots = dict.fromkeys(path.split("/", 2)[1] for path in paths if path.startswith("/"))
+    return [
+        "/" + root for root in roots if root.replace("~1", "/").replace("~0", "~") not in document
+    ]
+
+
+def _correction(
+    objections: list[Diagnostic], inputs: Inputs, history: BuilderHistory, text: str
+) -> str:
+    retained = history.basis or "no working file"
+    if history.applied:
+        retained += " with " + ", ".join(f"batch {n}" for n in history.applied)
+    elif history.basis:
+        retained += " only"
+    operations = "1 operation" if history.count == 1 else f"{history.count} operations"
     if objections[0].details.get("not_applied"):
         action = (
-            "Last batch rejected. Earlier applied changes remain. "
-            "Correct and resubmit that entire batch of edits and control changes."
+            f"Last batch rejected ({operations}). No edits or control changes from this batch "
+            "were applied. Correct and resubmit the entire batch against the retained file."
         )
+        if missing := _missing_targets(text, history.targets):
+            action += f"\nTargets absent from the retained file: {json.dumps(missing)}"
     else:
-        action = "Last batch applied. Submit only the additional changes needed."
+        action = f"Last batch applied ({operations}). Submit only additional changes."
     lines = "\n".join(f"- {d.message}" for d in objections)
     return (
-        f"{action}\n{lines}\nSupplied input names: {json.dumps(list(inputs))}\n"
-        "Summarize the whole change, including earlier edits."
+        f"Retained: {retained}.\n{action}\n{lines}\n"
+        f"Supplied input names: {json.dumps(list(inputs))}\n"
+        "Summarize the whole retained change."
     )

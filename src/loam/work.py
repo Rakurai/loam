@@ -16,6 +16,7 @@ from .adapter import (
     WorkflowInspector,
     workflow_summary,
 )
+from .builder import BuilderHistory
 from .catalog import effective_question
 from .diagnostics import fault, log
 from .job import Item, Job, Judge
@@ -135,6 +136,7 @@ class Work(Job):
             return await self.adapter.validate(ctx, candidate, b, controls)
 
         objections: list[m.Diagnostic] = []
+        history = BuilderHistory(f"parent {c.parent}" if c.parent else "")
         facility = None
         submissions = 0
         for attempt in range(self.limits.get("correction_rounds", 0) + 1):
@@ -163,23 +165,25 @@ class Work(Job):
                 try:
                     async with self.slot(c.id, "agents_per_model", model):
                         self.guard(c)
-                        result_edit = await facility.build(
+                        result_edit, start = await facility.build(
                             c,
                             candidate,
                             controls,
                             self.adapter.equipment(ctx.settings),
                             self.adapter.must_keep(sub.controls, b),
                             objections,
+                            history,
                             inspection,
                         )
                     self.guard(c)
                     submissions += 1
                     c.summary = result_edit["summary"]
+                    ops = result_edit.get("ops", [])
                     if candidate.exists():
                         controls, invalid = await self.adapter.apply_edits(
                             ctx,
                             candidate,
-                            result_edit.get("ops", []),
+                            ops,
                             controls,
                             result_edit.get("controls", {}),
                             basis=b,
@@ -191,11 +195,12 @@ class Work(Job):
                                 message="Call start_from before submitting a new workflow.",
                             )
                         ]
+                    history.record(attempt + 1, start, ops, bool(invalid))
                     if not invalid:
                         self.feed.event(
                             c.id,
                             "edits",
-                            f"Applied {len(result_edit.get('ops', []))} edits",
+                            f"Applied {len(ops)} edits",
                             level="detail",
                         )
                     for issue in invalid:

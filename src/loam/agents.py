@@ -41,7 +41,7 @@ from claude_agent_sdk import (
 from pydantic import TypeAdapter
 
 from .adapter import AgentAssignment, Object
-from .builder import BuilderPrompt
+from .builder import BuilderHistory, BuilderPrompt
 from .diagnostics import log as logger
 from .media import inference_image, still_type, text_file
 from .models import Change, Diagnostic, Record, Usage
@@ -213,8 +213,9 @@ class Facility:
         equipment: list[Object],
         must_keep: Object,
         objections: list[Diagnostic],
+        history: BuilderHistory,
         inspection: str | None = None,
-    ) -> Object:
+    ) -> tuple[Object, str | None]:
         builder = await asyncio.to_thread(
             BuilderPrompt,
             self.root,
@@ -224,6 +225,7 @@ class Facility:
             equipment,
             objections,
             must_keep,
+            history,
             inspection,
         )
         # start_from is the only builder tool that can replace a file. A failed model
@@ -251,7 +253,7 @@ class Facility:
             cwd=candidate.parent,
             builder=builder,
         )
-        return await self._attempt(call, restore)
+        return await self._attempt(call, restore), builder.started_from
 
     async def _attempt(self, call: _Call, restore: Callable[[], None] | None = None) -> Object:
         self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)

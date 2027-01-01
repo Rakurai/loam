@@ -435,6 +435,57 @@ async def test_missing_dependency_is_retained_and_not_sent_for_correction(projec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prior_batch", [False, True])
+async def test_rejection_reports_only_retained_edits_and_absent_targets(
+    project, monkeypatch, prior_batch
+):
+    class Sequenced(Adapter):
+        async def apply_edits(self, ctx, candidate, edits, controls, changes=None, basis=None):
+            if len(edits) == 2:
+                return controls, [Diagnostic(category="candidate", message="invalid binding")]
+            return await super().apply_edits(ctx, candidate, edits, controls, changes, basis)
+
+        async def validate(self, ctx, candidate, basis, controls):
+            if json.loads(candidate.read_text())["size"] == 377:
+                return Validation(
+                    diagnostics=[Diagnostic(category="candidate", message="bad size")]
+                )
+            return Validation()
+
+    class Recording(Builder):
+        async def query(self, prompt):
+            if not self.resume:
+                await super().query(prompt)
+            self.reject = "bad size" in prompt if prior_batch else not self.resume
+
+        async def receive_response(self):
+            async for message in super().receive_response():
+                if self.reject:
+                    message.structured_output["ops"].append(
+                        {"op": "add", "path": "/12", "value": 0}
+                    )
+                yield message
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Recording)
+    _, reader, _ = project
+    cid, task = start(project, Sequenced())
+    await task
+    change = reader.change(cid)
+    assert change.outcome == "completed"
+    assert json.loads((reader.root / change.artifact).read_text()) == {"size": 336}
+    attempts = attempts_for(reader, cid)
+    rejected = attempts[-1]["prompt"]
+    assert "invalid binding" in rejected and "rejected (2 operations)" in rejected
+    if prior_batch:
+        assert "applied (1 operation)" in attempts[1]["prompt"]
+        assert "template example with batch 1" in rejected
+        assert ["/12"] in prompt_data(rejected)
+    else:
+        assert "template example only" in rejected
+        assert ["/size", "/12"] in prompt_data(rejected)
+
+
+@pytest.mark.asyncio
 async def test_reasoning_settings_are_optional_and_role_specific(project, monkeypatch):
     from loam.adapter import AgentAssignment
     from loam.models import Adapter as Identity
