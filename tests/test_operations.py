@@ -1197,26 +1197,59 @@ async def test_mixed_run_preserves_survivors_and_independent_answers(project):
 
 
 @pytest.mark.asyncio
-async def test_blocked_template_read_leaves_event_loop_available(project, monkeypatch):
+@pytest.mark.parametrize(
+    "tool, source",
+    [
+        ("start_from", "template"),
+        ("read_reference", "artifact"),
+        ("start_from", "artifact"),
+        ("start_from", "controls"),
+    ],
+)
+async def test_blocked_builder_read_leaves_event_loop_available(project, monkeypatch, tool, source):
     engine, reader, _ = project
+    donor_id, setup = start(project, Adapter(), controls={"donor": True})
+    await setup
+    donor = reader.change(donor_id)
+    blocked = {
+        "template": Adapter.template,
+        "artifact": reader.root / donor.artifact,
+        "controls": reader.root / donor.controls,
+    }[source]
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
     release = Gate()
     original = Path.open
 
     def delayed_open(path, *args, **kwargs):
-        if path == Adapter.template:
+        if path == blocked:
             loop.call_soon_threadsafe(started.set)
             if not release.wait(3):
-                raise TimeoutError("Template read blocked the loop")
+                raise TimeoutError("Builder read blocked the loop")
         return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", delayed_open)
-    cid, task = start(project, Adapter())
+    class Borrow(Builder):
+        async def query(self, prompt):
+            handler = self.options.mcp_servers["loam"][tool].handler
+            name = "example" if source == "template" else "ref1"
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "open", delayed_open)
+                response = await handler({"name": name})
+            assert json.loads(response["content"][0]["text"]) == (
+                {} if source == "template" else {"size": 377}
+            )
+            if tool == "read_reference":
+                await super().query(prompt)
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Borrow)
+    cid, task = start(project, Adapter(), references=[donor_id])
     try:
         await asyncio.wait_for(started.wait(), 2)
         assert engine.activity(reader.root)[0]["id"] == cid
     finally:
         release.set()
     await task
-    assert reader.change(cid).outcome == "completed"
+    change = reader.change(cid)
+    assert change.outcome == "completed"
+    controls = json.loads((reader.root / change.controls).read_text())
+    assert ("donor" in controls) == (tool == "start_from" and source != "template")
