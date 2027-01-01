@@ -203,6 +203,7 @@ class Job:
             datetime.now(UTC) + timedelta(seconds=self.remaining()),
             self.signals[item.id],
             queued=queued,
+            project_root=self.root,
         )
         if isinstance(self.primary, m.Change):
             ctx.source_kind = self.primary.submission.kind

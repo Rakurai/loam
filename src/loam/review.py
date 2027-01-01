@@ -8,6 +8,7 @@ from .adapter import Adapter, Companion, Context, Object, Prepared
 from .client import Refused
 from .models import Change
 from .models import Companion as SavedCompanion
+from .paths import project_file, project_path
 from .reader import Reader
 from .storage import basis, bindings, copy, diff, refs, uid
 
@@ -16,9 +17,31 @@ def error(field: str, message: str) -> Refused:
     return Refused([{"field": field, "message": message}])
 
 
+def shared_original(root: Path, scratch: Path, companion: Companion) -> Path:
+    path = companion.path
+    if (
+        companion.role != "reference_image"
+        or path.is_relative_to(scratch)
+        or not path.is_relative_to(root)
+        or project_file(root, path.relative_to(root).as_posix()) != path
+    ):
+        raise error("source.path", "Expected a stable project reference image")
+    return path
+
+
+def retained_companions(root: Path, change: Change, field: str) -> list[Companion]:
+    try:
+        return [
+            Companion(c.role, project_path(root, c.path), shared=c.role == "reference_image")
+            for c in change.companions
+        ]
+    except ValueError as exc:
+        raise error(field, "Invalid retained companion path") from exc
+
+
 class ReviewStore:
     def __init__(self, directory: Path):
-        self.directory = directory
+        self.directory = directory.resolve()
         self.handles: dict[tuple[Path, str], tuple[str | None, Prepared]] = {}
 
     async def prepare(
@@ -31,24 +54,41 @@ class ReviewStore:
         if "submission_of" in source:
             c = Reader(root, snapshot=True).change(source["submission_of"])
             saved = c.submission.source.get("path")
-            if not saved or not (root / saved).exists():
+            try:
+                retained = project_path(root, saved) if saved else None
+            except ValueError as exc:
+                raise error("source.submission_of", "Invalid captured source") from exc
+            if not retained or not retained.exists():
                 raise error("source.submission_of", "Missing captured source")
             p = Prepared(
-                root / saved,
+                retained,
                 bindings(root, c.submission.inputs),
                 c.submission.controls,
-                [Companion(x.role, root / x.path) for x in c.companions],
+                retained_companions(root, c, "source.submission_of"),
             )
             if any(not x.path.exists() for x in p.companions):
                 raise error("source.submission_of", "Missing captured companion")
         else:
-            path = Path(source["path"]).resolve()
+            path = Path(source["path"])
+            try:
+                path = path.resolve() if path.is_absolute() else project_path(root, source["path"])
+            except (ValueError, OSError, RuntimeError) as exc:
+                raise error("source.path", "Invalid project source") from exc
             if not path.exists():
                 raise error("source.path", "File not found")
             ctx = Context(
-                settings, [path] + ([b.artifact] if b else []), [folder], {}, None, asyncio.Event()
+                settings,
+                [path] + ([b.artifact] if b else []),
+                [folder],
+                {},
+                None,
+                asyncio.Event(),
+                project_root=root,
             )
             p = await adapter.prepare(ctx, path, b)
+        for companion in p.companions:
+            if companion.shared:
+                shared_original(root, self.directory, companion)
         if p.artifact is not None:
             self.handles[root, handle] = (parent.id if parent else None, p)
         return {
@@ -56,7 +96,7 @@ class ReviewStore:
             "artifact": p.artifact,
             "inputs": refs(root, p.inputs),
             "controls": p.controls,
-            "companions": p.companions,
+            "companions": [{"role": c.role, "path": c.path} for c in p.companions],
             "diff": diff(b.artifact if b else None, p.artifact) if p.artifact else [],
             "unresolved": p.unresolved,
             "warnings": p.warnings,
@@ -88,8 +128,11 @@ class ReviewStore:
         copy(prepared.artifact, source)
         change.submission.source = {"path": str(source.relative_to(root))}
         for i, c in enumerate(prepared.companions):
-            target = folder / str(i) / c.path.name
-            copy(c.path, target)
+            if c.shared:
+                target = shared_original(root, self.directory, c)
+            else:
+                target = folder / str(i) / c.path.name
+                copy(c.path, target)
             change.companions.append(
                 SavedCompanion(role=c.role, path=str(target.relative_to(root)))
             )
@@ -103,7 +146,7 @@ class ReviewStore:
             raise error("destination", "Use a fresh destination")
         b = basis(root, change)
         assert b
-        companions = [Companion(c.role, root / c.path) for c in change.companions]
+        companions = retained_companions(root, change, "change")
         execution = change.submission.execution
         initial = execution.inputs if execution else {}
         ctx = Context(
@@ -113,6 +156,7 @@ class ReviewStore:
             {},
             None,
             asyncio.Event(),
+            project_root=root,
             inputs=bindings(root, change.submission.inputs | initial),
         )
         destination.parent.mkdir(exist_ok=True, parents=True)

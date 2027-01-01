@@ -22,6 +22,7 @@ from .catalog import ParameterError, effective_question
 from .client import Refused
 from .models import Change, PathRef, Predicate, Question, Rubric, Run, Subject, Summary
 from .models import Model as _Record
+from .paths import project_path
 
 Errors = list[dict[str, str]]
 
@@ -188,10 +189,7 @@ def _ended(c: Change | Run) -> bool:
 def _present(root: Path, rel: str) -> bool:
     """True when a project-relative path names an existing file or directory inside root."""
     try:
-        base = root.resolve()
-        target = (base / rel).resolve()
-        target.relative_to(base)
-        return target.exists()
+        return project_path(root.resolve(), rel).exists()
     except (OSError, ValueError):
         return False
 

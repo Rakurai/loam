@@ -223,6 +223,7 @@ class Run(Record):
     settings: dict[str, Any] = Field(default_factory=dict)
     samples: list[Sample] = Field(default_factory=list)
     outputs: list[Output] = Field(default_factory=list)
+    late_files: list[str] = Field(default_factory=list)
     limitation: str | None = None
 
 
@@ -282,7 +283,7 @@ class Summarized(Model):
 
 
 class Files(Model):
-    """Recorded outputs with presence, plus unrecorded files in the run's directory."""
+    """Recorded outputs with presence, plus known late and isolated unrecorded files."""
 
     run: str
     recorded: list[Output] = Field(default_factory=list)

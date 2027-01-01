@@ -7,6 +7,7 @@ from typing import Any
 from .adapter import Adapter, Context, Evidence
 from .catalog import identify
 from .models import Answer, Method, Observation, Question, Rubric, Run, Subject
+from .paths import project_file
 from .reader import Reader
 from .storage import now, uid
 
@@ -36,16 +37,21 @@ def evidence(r: Reader, s: Subject) -> Evidence:
                 "files": len(run.outputs),
                 "outcome": run.outcome,
             },
-            [r.root / f.path for f in run.outputs],
+            [p for f in run.outputs if (p := project_file(r.root, f.path))],
         )
     if s.kind == "sample":
         return Evidence(
             s,
             r.sample(s.id).facts,
-            [r.root / f.path for f in r.sample_run(s.id).outputs if f.sample == s.id],
+            [
+                p
+                for f in r.sample_run(s.id).outputs
+                if f.sample == s.id and (p := project_file(r.root, f.path))
+            ],
         )
     f = r.output(s.id)
-    return Evidence(s, {"media_type": f.media_type}, [r.root / f.path])
+    path = project_file(r.root, f.path)
+    return Evidence(s, {"media_type": f.media_type}, [path] if path else [])
 
 
 def valid(q: Question, v: Any) -> bool:
@@ -66,7 +72,15 @@ def resolve(root: Path, x: Any) -> Any:
         return [resolve(root, v) for v in x]
     if isinstance(x, dict):
         if x.get("location") in ("external", "project") and "path" in x:
-            return str(root / x["path"])
+            path = x["path"]
+            if isinstance(path, str):
+                if x["location"] == "project":
+                    original = project_file(root, path)
+                    if original is not None:
+                        return str(original)
+                elif Path(path).is_absolute():
+                    return path
+            raise LookupError("Reference file is missing or invalid")
         return {k: resolve(root, v) for k, v in x.items()}
     return x
 
@@ -75,10 +89,7 @@ async def score(
     root: Path, adapter: Adapter, ctx: Context, record: Observation, save: Callable[[], None]
 ) -> None:
     r = Reader(root, snapshot=True)
-    qs = {
-        q.id: q.model_copy(update={"parameters": resolve(root, q.parameters)})
-        for q in record.rubric.questions
-    }
+    qs = {q.id: q for q in record.rubric.questions}
     done = {(a.subject, a.question) for a in record.answers}
     pending = {(s, q.id) for s in record.subjects for q in qs.values() if q.scope == s.kind} - done
 
@@ -99,18 +110,19 @@ async def score(
             save()
 
     methods = adapter.describe().get("methods")
-    if methods is not None:
-        report = Report()
-        for q in qs.values():
-            if identify(methods, q) is None:
-                for subject in record.subjects:
-                    if (subject, q.id) in pending and not ctx.stop.is_set():
-                        await report.answer(
-                            subject,
-                            q.id,
-                            {"unavailable": f"Method unavailable: {q.measurement or q.type}"},
-                            Method(),
-                        )
+    report = Report()
+    for q in record.rubric.questions:
+        if methods is not None and identify(methods, q) is None:
+            reason = f"Method unavailable: {q.measurement or q.type}"
+        else:
+            try:
+                qs[q.id] = q.model_copy(update={"parameters": resolve(root, q.parameters)})
+                continue
+            except LookupError as exc:
+                reason = str(exc)
+        for subject in record.subjects:
+            if (subject, q.id) in pending and not ctx.stop.is_set():
+                await report.answer(subject, q.id, {"unavailable": reason}, Method())
 
     groups: dict[tuple[str, ...], list[Evidence]] = {}
     for s in record.subjects:
@@ -119,6 +131,6 @@ async def score(
             groups.setdefault(names, []).append(evidence(r, s))
     for keys, items in groups.items():
         ctx.read_paths = [p for e in items for p in e.files]
-        await adapter.observe(ctx, [qs[k] for k in keys], items, Report())
+        await adapter.observe(ctx, [qs[k] for k in keys], items, report)
     if pending and not ctx.stop.is_set():
         raise ValueError("Observer left requested questions unanswered")

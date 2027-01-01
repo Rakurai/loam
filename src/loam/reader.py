@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -38,6 +38,8 @@ from loam.models import (
     Summary,
     Value,
 )
+
+from .paths import project_file, project_path
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -271,9 +273,19 @@ class Reader:
     def construction(self, id: str) -> Construction:
         c = self.change(id)
         paths = [p for p in (c.artifact, c.controls) if p] + [x.path for x in c.companions]
+        images = {x.path for x in c.companions if x.role == "reference_image"}
         src = c.submission.source.get("path")
         if isinstance(src, str):
             paths.append(src)
+
+        def present(path: str) -> bool:
+            if path in images:
+                return project_file(self.root, path) is not None
+            try:
+                return project_path(self.root, path).exists()
+            except ValueError:
+                return False
+
         return Construction(
             change=c.id,
             artifact=c.artifact,
@@ -283,7 +295,7 @@ class Reader:
             summary=c.summary,
             corrections=c.corrections,
             diagnostics=c.diagnostics,
-            missing=[p for p in dict.fromkeys(paths) if not (self.root / p).exists()],
+            missing=[p for p in dict.fromkeys(paths) if not present(p)],
         )
 
     # ---- runs -----------------------------------------------------------
@@ -326,26 +338,26 @@ class Reader:
         )
 
     def resolve(self, path: str) -> Resolved:
-        p = PurePosixPath(path)
-        if p.is_absolute() or ".." in p.parts:
-            raise ReaderError("invalid_record", "path must be project-relative", path=path)
-        full = self.root / p
+        try:
+            full = project_path(self.root, path)
+        except ValueError as exc:
+            raise ReaderError("invalid_record", "path must be project-relative", path=path) from exc
         return Resolved(path=path, absolute=str(full), present=full.exists())
 
     def files(self, run: str) -> Files:
         r = self.run(run)
         recorded = {o.path for o in r.outputs}
-        out_dir = self.root / "changes" / r.change / "runs" / r.id / "outputs"
-        on_disk = (
-            sorted(self._rel(p) for p in out_dir.rglob("*") if p.is_file())
-            if out_dir.is_dir()
-            else []
+        out_dir = (
+            self.root / "changes" / self._safe(r.change) / "runs" / self._safe(r.id) / "outputs"
         )
+        extra = set(r.late_files)
+        if out_dir.is_dir() and out_dir.resolve() == out_dir:
+            extra.update(self._rel(p) for p in out_dir.rglob("*") if p.is_file())
         return Files(
             run=r.id,
             recorded=r.outputs,
-            missing=[o.id for o in r.outputs if not (self.root / o.path).exists()],
-            unrecorded=[p for p in on_disk if p not in recorded],
+            missing=[o.id for o in r.outputs if project_file(self.root, o.path) is None],
+            unrecorded=sorted(p for p in extra - recorded if project_file(self.root, p)),
         )
 
     # ---- observations ---------------------------------------------------

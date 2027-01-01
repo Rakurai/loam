@@ -36,23 +36,24 @@ Installed adapters are trusted. Loam assigns locations and does not enforce file
 Each work call receives `Context` in addition to the arguments above. `?` indicates an optional value. `Path` is a resolved local path, `Bindings` maps input names to paths or ordered lists of paths, and `Object` holds domain data. Diagnostic, Question, Subject, Value and the answer method follow Contract 1.
 
 ~~~text
-Context = {settings: Object, read_paths: [Path], write_paths: [Path],
+Context = {project_root: Path, settings: Object, read_paths: [Path], write_paths: [Path],
            limits: Object, deadline: Time?, stop: StopSignal, agents: AgentFacility?,
            instruction: string?}
 Basis = {artifact: Path, controls: Object}
 Prepared = {artifact: Path?, inputs: Bindings, controls: Object,
-            companions: [{role: string, path: Path}],
+            companions: [{role: string, path: Path, shared: boolean = false}],
             unresolved: [{field: string, message: string}], warnings: [string]}
 Validation = {checked: [string], diagnostics: [Diagnostic], deferred: [string]}
 
 Assignment = {artifact: Path, controls: Object, inputs: Bindings, count: integer,
               first_number: integer, submitted_dir: Path, outputs_dir: Path,
-              output_scope: string}
+              output_scope: string, prior_outputs: set[Path]}
 execute reports
     progress(draw: integer, stage: ProgressStage, label: string? = null,
              value: integer? = null, maximum: integer? = null)
     submitted(draw: integer, evidence: Object)
     output(draw: integer, path: Path, media_type: string)
+    late(draw: integer, path: Path)
     finished(draw: integer, outcome: "completed" | "failed",
              facts: Object, diagnostics: [Diagnostic])
 execute returns {limitation: string?, diagnostic: Diagnostic?}
@@ -114,7 +115,7 @@ A caller can resolve choices, supply a summary and review the result. If a choic
 
 ### ComfyUI
 
-Use formatted API JSON as the executable. Accept API JSON, ordinary saves and previews with sufficient graph evidence. Resolve bypasses, reroutes, primitives and linked values or identify the affected nodes and unresolved inputs. Preserve useful layout separately. For a preview, use its recorded graph and actual seeds, explain any unknown variation policy and return the selected image as a `reference_image` companion. Missing graph evidence blocks preview publication. Later canvas changes have no bearing on the capture. For reopening, combine executable values and links with compatible layout. Stale layout cannot override executable values.
+Use formatted API JSON as the executable. Accept API JSON, ordinary saves and previews with sufficient graph evidence. Resolve bypasses, reroutes, primitives and linked values or identify the affected nodes and unresolved inputs. Preserve useful layout separately. For a preview, use its recorded graph and actual seeds, explain any unknown variation policy and return the selected image as a `reference_image` companion. Set shared only for a reference_image that is a stable original under the open project. Snapshot executable and layout into capture storage. Require explicit import before using media outside shared roots. Missing graph evidence blocks preview publication. Later canvas changes have no bearing on the capture. For reopening, combine executable values and links with compatible layout. Stale layout cannot override executable values.
 
 ## 4. Constructing one change
 
@@ -145,7 +146,7 @@ comfy-opt accepts RFC 6902 JSON Patch against API JSON. For example, [D](example
 
 The control document describes randomness sources and their roles, targets, allowed policies and settings, frozen values and declared data inputs. Common constraints may come from the adapter declaration. Keep actual choices with the candidate. An import or publication requires review of unresolved sources. For an exact edit the supplied controls must fit the result. The adapter reconciles delegated control changes as nodes change, honoring explicit choices. Report a conflict if a shared source cannot vary independently of a locked value. A widget name alone cannot establish a source’s meaning.
 
-Resolve supplied image associations independently of basenames. Restore missing uploads from stable supplied inputs where possible. Otherwise identify the missing path. Changes to configuration or variation policy require a new change. A catalogue of editable optimizer parameters is outside this contract.
+Resolve image associations by shared project path, including annotated results. A basename alone cannot identify a file. Identify unavailable inputs and require explicit import of external or legacy files before binding. Changes to configuration or variation policy require a new change. A catalogue of editable optimizer parameters is outside this contract.
 
 ## 5. Agent access
 
@@ -165,7 +166,7 @@ Progress is best effort. Drop failures without delaying or interrupting work. It
 
 ### Required evidence
 
-Loam supplies a fixed candidate, effective controls, bound data inputs, requested count, starting draw number and isolated submission and output locations. Use the same call for construction and later Execute. The adapter owns domain scheduling within that run. Loam owns the count already recorded for the change.
+Loam supplies a fixed candidate, effective controls, bound data inputs, requested count, starting draw number, isolated submission directory and optional isolated output location. An isolated writer creates outputs_dir on demand. A shared writer may save directly into the project's additive media store. Report the absolute path of each verified regular file inside project_root. Check prior_outputs for this change, including superseded draws and known late files. Never report any of those files again. Use the same call for construction and later Execute. The adapter owns domain scheduling within that run. Loam owns the count already recorded for the change.
 
 `output_scope` is opaque, stable across executions of one change in its project directory and distinct across changes and project copies. Route managed outputs by this scope. Never derive change identity from assigned file paths. Report submitted settings even for a cached repeat. Report neither files nor completion for a wholly cached repeat. For a mixed draw, report only fresh files and explain cached branches in the limitation.
 
@@ -173,9 +174,9 @@ Until one sample completes, submit only one draw at a time. A candidate defect b
 
 - Identify each attempted draw consistently within the assignment. Report what was sent even on failure. A shared graph with per-draw overrides is sufficient. Preserve material transformations and known substitutions. Loam maps local draw and file handles to stable IDs.
 - Report files as available with their owning draw, assigned path and media type. Report each sample’s completion or failure immediately with facts and any diagnostics. Preserve partial results. Loam must be able to finalize construction while the call continues.
-- Finish with the known limitations and any remaining cause. A cached repeat without a new realization contributes no sample. Explain a shortfall. Loam derives counts and terminal outcomes. Stop submitting promptly on cancellation and target only this assignment. A file arriving after closure remains unrecorded.
+- Finish with the known limitations and any remaining cause. A cached repeat without a new realization contributes no sample. Explain a shortfall. Loam derives counts and terminal outcomes. Stop submitting promptly on cancellation and target only this assignment. Use `late` for exact validated paths known during bounded settlement after Stop. A draw with only late files retains its submission and stop cause without a sample. Omit `finished` and `output` for that draw. A file arriving after closure remains unrecorded.
 
-comfy-opt uses the project’s native ComfyUI API to submit the reviewed graph with permitted overrides, track its prompt ID, collect structured results and files, and cancel that job. Never interrupt unrelated work or clear a shared queue. If targeted cancellation is unavailable, stop local collection and report that the external job may finish.
+comfy-opt uses the project’s native ComfyUI API to submit the reviewed graph with permitted overrides, track its prompt ID, validate fresh output paths in place, collect structured results and cancel that job. Never interrupt unrelated work or clear a shared queue. If targeted cancellation is unavailable, stop local collection and report that the external job may finish.
 
 For ComfyUI one queued prompt represents one draw. A batch of four files or an image and mask from that prompt still yield one sample. Completion requires at least one usable assigned output. Report rejected branches alongside surviving files. Honor fixed, randomized and incrementing sources. Increment from the declared start using the change’s draw sequence across runs. When only one realization is possible, explain the limitation without silently unlocking a seed. Record submitted values and routing. No audit of ComfyUI internals is required.
 

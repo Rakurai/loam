@@ -23,7 +23,8 @@ changes/<change>/
     runs/<run>/
         run.json
         submitted/                  execution material shared by draws when needed
-        outputs/                    files for this run alone
+        outputs/                    optional isolated writer files
+<adapter media roots>/              additive project originals
 observations/<observation>.json
 .loam/                              private working data and transcripts
 .trellis/                           private Studio state
@@ -110,11 +111,11 @@ Submission controls and execution settings are adapter data. `submission.inputs`
 
 An import yields a completed root with no parent or initial run. From-scratch construction also has no parent. A parent or reference identifies an already ended change with an artifact in this project. No cycles, self references or duplicate reference edges. Only parent links determine lineage. An attempt without an artifact remains inspectable with its request and cause, but cannot be a basis. An ended failed or stopped change with an artifact can be a parent or workspace source.
 
-`artifact` names the executable file or directory under this change's artifact directory. `controls` names the JSON object describing its effective execution interface. Both are null when nothing was retained. Domain-specific fields are readable as data without importing the adapter. Preserve a reviewed preview as a companion with role `reference_image`. A companion is never a sample, scored output or graph edge.
+`artifact` names the executable file or directory under this change's artifact directory. `controls` names the JSON object describing its effective execution interface. Both are null when nothing was retained. Domain-specific fields are readable as data without importing the adapter. Preserve a reviewed preview as a companion with role `reference_image`. A reference image may use an additive project original directly. The same file may have distinct roles in different records. A companion is never a sample, scored output or graph edge.
 
 The diff lists changed files against the actual parent, or an empty basis for roots. Paths are relative to the executable tree, using the filename for a single file. Use unified text patches where possible. For binary changes the action and the two retained file contents establish the difference. Exclude companions and run files. Show controls separately. A summary is descriptive only.
 
-Keep objections and corrections in order. Each correction identifies the cause and the delta from the preceding candidate. A correction with no edit has an empty delta. If a changed candidate fails validation before its own execution, the preceding execution stays in correction history. Attempts that were subsequently edited contribute diagnostics, timing and usage to construction. Their files never enter the final gallery. Full intermediate artifacts are unnecessary. Only delegated instructions permit automatic correction. Exact edits and supplied candidates either stand as submitted or fail.
+Keep objections and corrections in order. Each correction identifies the cause and the delta from the preceding candidate. A correction with no edit has an empty delta. If a changed candidate fails validation before its own execution, the preceding execution stays in correction history. Attempts that were subsequently edited contribute diagnostics, timing and usage to construction. Their files never enter the final gallery. Preserve any reported paths in the correction cause under details.superseded_paths to exclude them from later executions. Full intermediate artifacts are unnecessary. Only delegated instructions permit automatic correction. Exact edits and supplied candidates either stand as submitted or fail.
 
 ### Which outcome belongs where?
 
@@ -145,7 +146,7 @@ For failed D based on C, the reader returns D's submission against C for Retry, 
 Run = common fields plus {
   change: ID, origin: "construction" | "execute",
   requested: positive integer, inputs: Inputs, settings: Object,
-  samples: [Sample], outputs: [Output], limitation: string?
+  samples: [Sample], outputs: [Output], late_files: [string], limitation: string?
 }
 Sample = {id: ID, number: positive integer, outcome: "completed" | "failed" | null,
           submitted: Object, facts: Object}
@@ -156,9 +157,9 @@ A change has at most one construction run. Discover runs by their change, includ
 
 Keep reported submissions that have no realization under `Run.settings.unrealized_submissions`, keyed by draw number. A cached repeat produces no sample or scored output. Every sent sample, including a failed one, has `submitted` evidence identifying the executable and actual settings for that draw. Reserve `{}` for an unsent draw. Reference the artifact directly when unchanged. Keep a converted graph under the run’s `submitted/` directory. A `submitted.file` names a file in that run’s submitted directory. Use `Reader.submitted_file(sample_id)` to locate it. A shared graph plus per-draw overrides suffices if it reconstructs the submission, including seeds and output routing. There is no audit of the external system's internals. A domain can report a limitation such as only one realization from a fixed workflow.
 
-Return separate counts for requested draws, completed samples and recorded output files. Count neither a retry of an observation nor a cached repeat without a new realization as another sample. Output paths are unique within the run and live under its own outputs directory. Each output belongs to exactly one sample in that run.
+Return separate counts for requested draws, completed samples and recorded output files. Count neither a retry of an observation nor a cached repeat without a new realization as another sample. Use a distinct regular file for each output. Record its project-relative path in the isolated run directory or an additive project store. Resolve paths inside the open project, including after relocation. The adapter must preserve originals. File or directory names never establish ownership. Each output belongs to exactly one sample in that run.
 
-File presence and recorded evidence are distinct. A missing recorded file keeps its ID, facts and historical answers. A file discovered later may be shown as unrecorded. Never silently assign it to a sample or score it. Exclude files from superseded construction attempts, private workspaces and reference images.
+File presence and recorded evidence are distinct. A missing recorded file keeps its ID, facts and historical answers. Keep verified late paths reported during cancellation in late_files (empty when absent). They confer no output or sample identity. Never enumerate shared storage for results. Never silently assign it to a sample or score it. Exclude files from superseded construction attempts, private workspaces and reference images.
 
 ## 5. Observations and summaries
 
@@ -229,7 +230,7 @@ The table describes the shared reader. The [Python API](../../README.md#reader-a
 | Submission(id), Construction(id) | Original reusable request including parent, references and rubric, or actual artifact, controls, companions, diff, summary, ordered corrections and diagnostics. Missing source material is reported explicitly. |
 | Runs(change), Run(id), Sample(id), Output(id) | Recorded executions, individual facts, counts, ownership and subject identities. Resolve sample and file back to run and change. |
 | SubmittedFile(sample) | Resolve a recorded `submitted.file` filename within its owning run's submitted directory. Report a missing file separately from an absent or malformed filename. Never infer a submission from a draw number. |
-| Resolve(path), Files(run) | Current location and presence of a declared file or tree. List recorded outputs including missing ones and separately identify unrecorded files in that run's output directory. |
+| Resolve(path), Files(run) | Current location and presence of a declared file or tree. List recorded outputs including missing ones and separately identify available late paths and unrecorded files in any isolated run output directory. An inaccessible, non-regular or escaping file is unavailable. |
 | Observations(filter), Observation(id), Answer(id) | All requests or those touching specified subjects, runs or changes. Return each request once, including incomplete ones. Resolve an answer with its owning request, full definition and method. |
 | Match(question, question), Latest(question, subjects), Summarize(rubric, summary, subjects, answers) | Definition equality, opt-in current selection and deterministic reduction as above. |
 

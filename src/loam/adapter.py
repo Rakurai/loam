@@ -50,6 +50,7 @@ class Context:
     instruction: str = ""
     requested_controls: Object = field(default_factory=dict)
     inputs: Bindings = field(default_factory=dict)
+    project_root: Path | None = None
 
 
 @dataclass
@@ -62,6 +63,7 @@ class Basis:
 class Companion:
     role: str
     path: Path
+    shared: bool = False
 
 
 @dataclass
@@ -91,6 +93,7 @@ class Assignment:
     submitted_dir: Path
     outputs_dir: Path
     output_scope: str
+    prior_outputs: frozenset[Path] = frozenset()
 
 
 @dataclass
@@ -132,6 +135,7 @@ class ExecuteReport(Protocol):
     ) -> None: ...
     async def submitted(self, draw: int, evidence: Object) -> None: ...
     async def output(self, draw: int, path: Path, media_type: str) -> None: ...
+    async def late(self, draw: int, path: Path) -> None: ...
     async def finished(
         self, draw: int, outcome: str, facts: Object, diagnostics: list[Diagnostic]
     ) -> None: ...

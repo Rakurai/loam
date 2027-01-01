@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from claude_agent_sdk import (
@@ -849,3 +850,163 @@ async def test_builder_sees_effective_workflow_when_inspection_succeeds(
     [prompt] = messages
     assert '{"size":377}' in prompt and "private/" not in prompt
     assert ("size in pixels" in prompt) == available
+
+
+@pytest.mark.asyncio
+async def test_shared_files_survive_correction_reopen_and_stop_without_directory_discovery(project):
+    from loam.models import Subject
+    from loam.scoring import evidence
+
+    engine, reader, reviews = project
+    root = reader.root
+    output = root / "shared"
+    output.mkdir()
+    discarded = output / "discarded"
+    kept = output / "kept"
+    late = output / "late"
+    (output / "manual").write_text("manual")
+    outside = Path(__file__).resolve()
+    escape = output / "escape"
+    escape.symlink_to(outside)
+
+    class Shared(Adapter):
+        async def execute(self, ctx, assignment, report):
+            assert ctx.project_root == root
+            assert not assignment.outputs_dir.exists()
+            if not discarded.exists():
+                discarded.write_text("discarded")
+                await report.output(1, discarded, "text/plain")
+                await report.finished(
+                    1, "failed", {}, [Diagnostic(category="candidate", message="unsupported size")]
+                )
+            elif not kept.exists():
+                assert assignment.prior_outputs == {discarded}
+                with pytest.raises(ValueError):
+                    await report.output(1, escape, "text/plain")
+                with pytest.raises(ValueError):
+                    await report.output(1, discarded, "text/plain")
+                kept.write_text("accepted")
+                await report.output(1, kept, "text/plain")
+                await report.finished(1, "completed", {}, [])
+            else:
+                assert assignment.prior_outputs == {discarded, kept}
+                engine.stop(root, report.record_id)
+                late.write_text("late")
+                await report.late(2, late)
+            return ExecutionResult()
+
+    cid, task = start(project, Shared(), execution={"count": 1})
+    await task
+    [first] = reader.runs(cid)
+    assert first.outcome == "completed"
+    [original] = first.outputs
+    assert original.path == "shared/kept"
+    second = engine.submit(
+        reader, Shared(), "execute", {"change": cid, "execution": {"count": 1}}, reviews
+    )["id"]
+    await engine.jobs[root, second].task
+    assert reader.run(second).outcome == "stopped"
+    assert reader.run(second).samples == []
+    assert reader.files(second).recorded == []
+    assert reader.files(second).unrecorded == ["shared/late"]
+    assert reader.files(first.id).unrecorded == []
+    assert not list(root.glob("changes/*/runs/*/outputs"))
+    moved = root / "moved"
+    moved.mkdir()
+    for name in ("shared", "changes", "project.json"):
+        (root / name).rename(moved / name)
+    reopened = Reader(moved)
+    subject = Subject(kind="output", id=original.id)
+    assert evidence(reopened, subject).files == [moved / original.path]
+    (moved / original.path).unlink()
+    (moved / original.path).symlink_to(outside)
+    assert reopened.files(first.id).missing == [original.id]
+    assert evidence(reopened, subject).files == []
+
+
+@pytest.mark.asyncio
+async def test_relative_review_reuses_one_original_and_snapshots_layout_on_retry(project):
+    from loam.adapter import Companion, Prepared
+    from loam.client import Refused
+
+    engine, reader, reviews = project
+    root = reader.root
+    preview = root / "preview.png"
+    preview.write_bytes(b"original")
+
+    class Capture(Adapter):
+        async def prepare(self, ctx, source, basis):
+            assert ctx.project_root == root and source == preview
+            artifact = ctx.write_paths[0] / "graph.json"
+            artifact.write_text("{}")
+            layout = ctx.write_paths[0] / "layout.json"
+            layout.write_text("layout")
+            return Prepared(
+                artifact,
+                companions=[
+                    Companion("reference_image", source, shared=True),
+                    Companion("layout", layout),
+                ],
+            )
+
+    with pytest.raises(Refused):
+        await reviews.prepare(root, Capture(), {}, {"path": "../preview.png"}, None)
+    source = {"path": "preview.png"}
+    layouts = []
+    for _ in range(2):
+        review = await reviews.prepare(root, Capture(), {}, source, None)
+        request = {"source": {"kind": "import", "handle": review["handle"]}}
+        cid = engine.submit(reader, Capture(), "change", request, reviews)["id"]
+        await engine.jobs[root, cid].task
+        change = reader.change(cid)
+        assert change.outcome == "completed"
+        image, layout = change.companions
+        assert image.path == "preview.png"
+        assert (root / layout.path).read_text() == "layout"
+        layouts.append(layout.path)
+        source = {"submission_of": cid}
+    assert layouts[0] != layouts[1]
+    assert list(root.rglob("*.png")) == [preview]
+
+
+@pytest.mark.asyncio
+async def test_isolated_writer_scores_valid_question_despite_escaping_reference(project):
+    from loam.models import Method
+
+    _, reader, _ = project
+    (reader.root / "escape").symlink_to(Path(__file__).resolve())
+    (reader.root / "reference").write_text("same")
+
+    class Local(Adapter):
+        async def execute(self, ctx, assignment, report):
+            assignment.outputs_dir.mkdir()
+            output = assignment.outputs_dir / "answer"
+            output.write_text("same")
+            await report.output(1, output, "text/plain")
+            await report.finished(1, "completed", {}, [])
+            return ExecutionResult()
+
+        async def observe(self, ctx, questions, subjects, report):
+            [question] = questions
+            [item] = subjects
+            reference = Path(question.parameters["reference"])
+            assert reference.read_text() == item.files[0].read_text()
+            await report.answer(item.subject, question.id, {"value": "equal"}, Method())
+
+    questions = [
+        {
+            "id": name,
+            "measurement": "compare",
+            "scope": "output",
+            "parameters": {"reference": {"location": "project", "path": name}},
+        }
+        for name in ("reference", "escape")
+    ]
+    cid, task = start(project, Local(), execution={"count": 1}, rubric={"questions": questions})
+    await task
+    [run] = reader.runs(cid)
+    assert reader.files(run.id).missing == []
+    [obs] = reader.observations()
+    answers = {a.question: a for a in obs.answers}
+    assert answers["reference"].value == "equal"
+    assert answers["escape"].unavailable

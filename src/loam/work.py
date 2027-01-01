@@ -19,6 +19,7 @@ from .adapter import (
 from .catalog import effective_question
 from .diagnostics import fault, log
 from .job import Item, Job, Judge
+from .paths import project_file
 from .scoring import score, subjects
 from .storage import atomic, basis, bindings, copy, diff, now, read_json, uid, write
 
@@ -338,7 +339,13 @@ class Work(Job):
                 self.save(run)
             b = basis(self.root, c)
             assert b
-            n = 1 + max((s.number for r in self.reader.runs(c.id) for s in r.samples), default=0)
+            runs = self.reader.runs(c.id)
+            n = 1 + max((s.number for r in runs for s in r.samples), default=0)
+            prior = {self.root / o.path for r in runs for o in r.outputs}
+            prior.update(self.root / p for r in runs for p in r.late_files)
+            for correction in c.corrections:
+                excluded = correction.cause.details.get("superseded_paths", [])
+                prior.update(self.root / p for p in excluded)
             path = self.root / "changes" / c.id / "runs" / run.id
             spec = Assignment(
                 b.artifact,
@@ -348,12 +355,12 @@ class Work(Job):
                 n,
                 path / "submitted",
                 path / "outputs",
+                prior_outputs=frozenset(prior),
                 output_scope=uuid5(NAMESPACE_URL, f"{self.root.as_uri()}/{c.id}").hex,
             )
-            for p in [spec.submitted_dir, spec.outputs_dir]:
-                p.mkdir(parents=True, exist_ok=True)
+            spec.submitted_dir.mkdir(parents=True, exist_ok=True)
             ctx = self.context(record, [b.artifact], [path])
-            report = RunReport(self, c, run, ctx, rubric)
+            report = RunReport(self, c, run, ctx, rubric, prior)
             ctx.inputs = spec.inputs
             if blockers and any(
                 d.category in ("dependency", "infrastructure", "limit") for d in blockers
@@ -412,6 +419,9 @@ class Work(Job):
                         path.parents[1] / "attempts" / str(len(c.corrections) + 1) / "execution"
                     )
                     target.parent.mkdir(exist_ok=True, parents=True)
+                    excluded_paths = [o.path for o in run.outputs] + run.late_files
+                    if excluded_paths:
+                        defects[0].details["superseded_paths"] = excluded_paths
                     path.rename(target)
                     return defects
                 c.diagnostics.append(m.DiagnosticRef(run=run.id))
@@ -430,7 +440,16 @@ class Work(Job):
 class RunReport:
     """One execution, including the provisional phase before its first success."""
 
-    def __init__(self, work: Work, change: m.Change, run: m.Run, ctx: Context, rubric: m.Rubric):
+    def __init__(
+        self,
+        work: Work,
+        change: m.Change,
+        run: m.Run,
+        ctx: Context,
+        rubric: m.Rubric,
+        prior: set[Path],
+    ):
+        self.seen = prior
         self.work = work
         self.change = change
         self.run = run
@@ -512,12 +531,27 @@ class RunReport:
         self.run.settings.setdefault("unrealized_submissions", {})[str(draw)] = evidence
         self.save_progress()
 
+    def claim(self, path: Path) -> str:
+        relative = path.relative_to(self.work.root).as_posix()
+        if path in self.seen or project_file(self.work.root, relative) != path:
+            raise ValueError("Expected a fresh regular output file inside this project")
+        self.seen.add(path)
+        return relative
+
+    async def late(self, draw: int, path: Path) -> None:
+        self.run.late_files.append(self.claim(path))
+        self.save_progress()
+
     async def output(self, draw: int, path: Path, media_type: str) -> None:
+        if self.ctx.stop.is_set():
+            await self.late(draw, path)
+            return
+        relative = self.claim(path)
         self.run.outputs.append(
             m.Output(
                 id=uid(),
                 sample=self.sample(draw).id,
-                path=str(path.relative_to(self.work.root)),
+                path=relative,
                 media_type=media_type,
             )
         )
