@@ -81,6 +81,23 @@ class _Attempt:
     usage: Usage
     session: str | None = None
     outcome: Literal["completed", "stopped", "limit", "failed"] = "failed"
+    started: bool = False
+    responses: set[str] = dataclasses.field(default_factory=set)
+    anonymous: int = 0
+
+    @property
+    def turns(self) -> int:
+        """Model responses received, one per distinct message ID."""
+        return len(self.responses) + self.anonymous
+
+    def observe(self, msg: AssistantMessage) -> None:
+        """Count a response once however many blocks or parallel calls it streamed."""
+        if msg.model == "<synthetic>":
+            return
+        if msg.message_id:
+            self.responses.add(msg.message_id)
+        else:
+            self.anonymous += 1  # Unknown grouping: overcount rather than grant allowance.
 
 
 def _image_source(path: Path) -> Object:
@@ -294,6 +311,11 @@ class Facility:
                 raise
             raise AgentInfrastructure("Agent service unavailable") from exc
         finally:
+            cap = self.limits.get("agent_turns")
+            spent = self._turns.get(call.key, 0) + attempt.turns
+            if cap is not None and attempt.started and attempt.outcome == "limit":
+                spent = max(spent, int(cap))  # The SDK counts more than Loam. Treat it as spent.
+            self._turns[call.key] = spent
             usage.elapsed_ms = (time.monotonic() - started) * 1000
             self.record.usage.append(usage)
             facts = [f"{usage.elapsed_ms / 1000:.2f}s"]
@@ -314,6 +336,7 @@ class Facility:
         used = self._turns.get(key, 0)
         if cap is not None and used >= int(cap):
             raise AgentLimit(f"agent turn allowance of {cap} reached")
+        attempt.started = True
         config = self._dir / "config"
         config.mkdir(exist_ok=True, mode=0o700)
         cwd = call.cwd or self._dir / "sessions" / self.record.id
@@ -401,6 +424,7 @@ class Facility:
                                 if isinstance(name, str) and name.startswith(prefixes)
                             )
                     if isinstance(msg, AssistantMessage):
+                        attempt.observe(msg)
                         for block in msg.content:
                             if isinstance(block, ToolUseBlock):
                                 tools.add(block.id)
@@ -434,7 +458,6 @@ class Facility:
             raise AgentStopped("stopped")
         if result is None:
             raise AgentError("no result from agent")
-        self._turns[key] = used + (result.num_turns or 0)
         if result.subtype == "error_max_turns":
             raise AgentLimit(f"agent turn allowance of {cap} reached")
         if result.is_error and result.terminal_reason == "api_error":
@@ -450,7 +473,11 @@ class Facility:
 
     def _index(self, call: _Call, attempt: _Attempt) -> None:
         """Link this attempt to the SDK transcript and retain its original briefing."""
+        cap = self.limits.get("agent_turns")
         entry = {
+            "started": attempt.started,
+            "turns": attempt.turns,
+            "remaining": None if cap is None else max(int(cap) - self._turns.get(call.key, 0), 0),
             "record": self.record.id,
             "attempt": len(self.record.usage),
             "role": call.role,

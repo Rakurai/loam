@@ -23,6 +23,11 @@ SYSTEM_PROMPT = """\
 You edit one working file to satisfy one instruction. Make only the changes it asks for.
 Use only supplied input names for new bindings. Reference workflows do not supply their inputs.
 Correct misspelled names against the list. Never invent a file to replace a missing input.
+A name inside the working file is not an established binding. Only the supplied names are.
+The instruction may suggest mechanics. The working file, controls, supplied names and
+inspection state what is true now. When they conflict, follow them and say so in the summary.
+Leaving a setting unchanged needs no control entry. Protect a setting for later edits only
+when the instruction or Must keep asks for it.
 
 Submit the initial change as one batch. Use StructuredOutput for every batch:
 - ops: JSON Patch operations on the file.
@@ -114,6 +119,7 @@ class BuilderPrompt:
         self._controls = controls
         self._operator = dict(change.submission.controls)
         self._templates: dict[str, Path] = {}
+        starters: list[str] = []
         guidance: list[str] = []
         plugins: list[Path] = []
         new_workflow = ""
@@ -134,6 +140,11 @@ class BuilderPrompt:
                     plugins.append(Path(fields["skill"]))
                 if isinstance(fields.get("templates"), dict):
                     self._templates.update({k: Path(v) for k, v in fields["templates"].items()})
+                    purpose = fields.get("purpose")
+                    starters.extend(
+                        f"{k}: {purpose}" if isinstance(purpose, str) else k
+                        for k in fields["templates"]
+                    )
                 if isinstance(fields.get("new_workflow"), str):
                     new_workflow = fields["new_workflow"]
             elif effect == "read" and isinstance(fields.get("server"), dict):
@@ -167,9 +178,11 @@ class BuilderPrompt:
             self.images, unseen = _images(self._root, change.submission.inputs)
         self.system_prompt: str = "\n\n".join([SYSTEM_PROMPT, *guidance])
         self.prompt: str = (
-            _correction(objections, change.submission.inputs, history, text)
+            _correction(objections, change, history, text)
             if objections
-            else self._assignment(change, is_new, new_workflow, text, must_keep, inspection)
+            else self._assignment(
+                change, is_new, new_workflow, text, must_keep, inspection, starters
+            )
         )
 
         if unseen:
@@ -185,6 +198,7 @@ class BuilderPrompt:
         text: str,
         must_keep: dict[str, Any],
         inspection: str | None,
+        starters: list[str],
     ) -> str:
         sub = change.submission
         workflow = (
@@ -208,7 +222,10 @@ class BuilderPrompt:
             f"Task: {'new' if is_new else 'edit'}",
             f"Instruction: {sub.source.get('instruction', '')}",
             f"Context: {sub.context}",
-            f"Supplied input names: {json.dumps(list(sub.inputs))}",
+            f"Supplied input names (established bindings): {json.dumps(list(sub.inputs))}",
+            f"Starters (start_from replaces the working file): {'; '.join(starters)}"
+            if is_new and starters
+            else "",
             f"Reference workflows: {'; '.join(self._describe(r) for r in self._references)}",
             "",
             f"Must keep: {json.dumps(must_keep, separators=(',', ':'))}" if must_keep else "",
@@ -341,8 +358,9 @@ def _missing_targets(text: str, paths: list[str]) -> list[str]:
 
 
 def _correction(
-    objections: list[Diagnostic], inputs: Inputs, history: BuilderHistory, text: str
+    objections: list[Diagnostic], change: Change, history: BuilderHistory, text: str
 ) -> str:
+    sub = change.submission
     retained = history.basis or "no working file"
     if history.applied:
         retained += " with " + ", ".join(f"batch {n}" for n in history.applied)
@@ -360,7 +378,9 @@ def _correction(
         action = f"Last batch applied ({operations}). Submit only additional changes."
     lines = "\n".join(f"- {d.message}" for d in objections)
     return (
+        f"Instruction: {sub.source.get('instruction', '')}\n"
         f"Retained: {retained}.\n{action}\n{lines}\n"
-        f"Supplied input names: {json.dumps(list(inputs))}\n"
+        "Only what the objections require is outstanding. Do not repeat retained batches.\n"
+        f"Supplied input names (established bindings): {json.dumps(list(sub.inputs))}\n"
         "Summarize the whole retained change."
     )
