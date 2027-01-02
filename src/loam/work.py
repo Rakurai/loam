@@ -83,6 +83,8 @@ class Work(Job):
         c.started_at = now()
         self.feed.phase(c.id, "constructing", "Constructing")
         c.phase = "Constructing"
+        if sub.kind == "instruction":
+            c.builder_batch = "none"
         self.save(c)
         self.active(c.id, True)
         if sub.kind in ("candidate", "import"):
@@ -175,9 +177,12 @@ class Work(Job):
                             history,
                             inspection,
                         )
+                    c.builder_batch = "submitted"
+                    c.summary = result_edit["summary"]
+                    c.warnings = []
+                    self.save(c)
                     self.guard(c)
                     submissions += 1
-                    c.summary = result_edit["summary"]
                     ops = result_edit.get("ops", [])
                     if candidate.exists():
                         controls, invalid = await self.adapter.apply_edits(
@@ -195,6 +200,7 @@ class Work(Job):
                                 message="Call start_from before submitting a new workflow.",
                             )
                         ]
+                    c.builder_batch = "rejected" if invalid else "applied"
                     history.record(attempt + 1, start, ops, bool(invalid))
                     if not invalid:
                         self.feed.event(
@@ -227,11 +233,12 @@ class Work(Job):
             self.save(c)
             result = Validation(diagnostics=invalid) if invalid else await check()
             self.guard(c)
-            if result.diagnostics or result.deferred:
+            c.warnings = result.warnings
+            if result.diagnostics or result.deferred or result.warnings:
                 self.feed.event(
                     c.id,
                     "warning",
-                    "Validation found issues or deferred checks",
+                    "Validation reported issues, warnings or deferred checks",
                     self.adapter_source,
                 )
             else:

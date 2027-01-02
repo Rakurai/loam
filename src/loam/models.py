@@ -220,6 +220,9 @@ class Correction(Model):
     ended_at: Timestamp | None = None
 
 
+BuilderBatch = Literal["none", "submitted", "rejected", "applied"]
+
+
 class Change(Record):
     parent: str | None = None
     references: list[str] = Field(default_factory=list)
@@ -230,6 +233,8 @@ class Change(Record):
     companions: list[Companion] = Field(default_factory=list)
     diff: list[FileDelta] = Field(default_factory=list)
     summary: str | None = None
+    builder_batch: BuilderBatch | None = None
+    warnings: list[str] = Field(default_factory=list)
     corrections: list[Correction] = Field(default_factory=list)
 
 
@@ -340,6 +345,8 @@ class Construction(Model):
     companions: list[Companion] = Field(default_factory=list)
     diff: list[FileDelta] = Field(default_factory=list)
     summary: str | None = None
+    builder_batch: BuilderBatch | None = None
+    warnings: list[str] = Field(default_factory=list)
     corrections: list[Correction] = Field(default_factory=list)
     diagnostics: list[Diagnostic | DiagnosticRef] = Field(default_factory=list)
     missing: list[str] = Field(default_factory=list)  # referenced paths absent on disk

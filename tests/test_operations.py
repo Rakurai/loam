@@ -147,6 +147,10 @@ async def start(project, adapter, **request):
 @pytest.mark.asyncio
 async def test_one_correction_preserves_usage_and_cached_submission(project):
     class Cached(Adapter):
+        async def validate(self, ctx, candidate, basis, controls):
+            size = json.loads(candidate.read_text())["size"]
+            return Validation(warnings=[f"Unused output at size {size}"])
+
         async def execute(self, ctx, assignment, report):
             if json.loads(assignment.artifact.read_text())["size"] == 377:
                 await report.finished(
@@ -163,6 +167,7 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
     await task
     [change] = reader.changes()
     assert change.id == cid and change.outcome == "completed"
+    assert reader.construction(cid).warnings == ["Unused output at size 336"]
     [correction] = change.corrections
     assert "unsupported size" in correction.cause.message
     assert "336" in correction.diff[0].patch
@@ -178,6 +183,74 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
     assert sample.outcome == "completed" and sample.submitted == {"seed": 12}
     assert run.settings["unrealized_submissions"] == {"2": {"seed": 12}}
     assert not engine.activity(reader.root)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure, expected",
+    [
+        ("limit_after_starter", "none"),
+        ("application_interrupted", "submitted"),
+        ("correction_stalled", "rejected"),
+        ("validation_failed", "applied"),
+        ("execution_failed", "applied"),
+    ],
+)
+async def test_failed_work_preserves_last_builder_batch(project, monkeypatch, failure, expected):
+    class Scripted(Adapter):
+        async def apply_edits(self, ctx, candidate, edits, controls, changes=None, basis=None):
+            if failure == "application_interrupted":
+                raise OSError("storage unavailable")
+            if failure == "correction_stalled":
+                return controls, [Diagnostic(category="candidate", message="invalid binding")]
+            return await super().apply_edits(ctx, candidate, edits, controls, changes, basis)
+
+        async def validate(self, ctx, candidate, basis, controls):
+            if failure == "validation_failed":
+                return Validation(
+                    diagnostics=[Diagnostic(category="candidate", message="incompatible shape")]
+                )
+            return Validation()
+
+        async def execute(self, ctx, assignment, report):
+            await report.finished(
+                1, "failed", {}, [Diagnostic(category="other", message="render unavailable")]
+            )
+            return ExecutionResult()
+
+    class Model(Builder):
+        async def query(self, prompt):
+            if self.resume:
+                raise ConnectionError("unavailable during correction")
+            await super().query(prompt)  # Copies the starter.
+
+        async def receive_response(self):
+            async for message in super().receive_response():
+                if failure == "limit_after_starter":
+                    message.subtype, message.is_error = "error_max_turns", True
+                    message.structured_output = None
+                yield message
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", Model)
+    _, reader, _ = project
+    limits = {"correction_rounds": 1 if failure == "correction_stalled" else 0}
+    cid, task = await start(project, Scripted(), execution={"count": 1}, limits=limits)
+    await task
+    reopened = Reader(reader.root)
+    change = reopened.change(cid)
+    assert change.builder_batch == reopened.construction(cid).builder_batch == expected
+    if failure == "execution_failed":
+        assert change.outcome == "completed" and change.artifact
+        [run] = reopened.runs(cid)
+        assert run.outcome == "failed"
+    else:
+        assert change.outcome == "failed" and not reopened.runs(cid)
+    if failure == "correction_stalled":
+        assert change.corrections[0].cause.message == "invalid binding"
+    elif failure == "validation_failed":
+        assert change.artifact and change.diagnostics[0].message == "incompatible shape"
+    elif failure == "limit_after_starter":
+        assert change.artifact is None and change.diagnostics[0].category == "limit"
 
 
 @pytest.mark.asyncio

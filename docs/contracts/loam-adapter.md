@@ -43,7 +43,7 @@ Basis = {artifact: Path, controls: Object}
 Prepared = {artifact: Path?, inputs: Bindings, controls: Object,
             companions: [{role: string, path: Path, shared: boolean = false}],
             unresolved: [{field: string, message: string}], warnings: [string]}
-Validation = {checked: [string], diagnostics: [Diagnostic], deferred: [string]}
+Validation = {checked: [string], diagnostics: [Diagnostic], deferred: [string], warnings: [string]}
 
 Assignment = {artifact: Path, controls: Object, inputs: Bindings, count: integer,
               first_number: integer, submitted_dir: Path, outputs_dir: Path,
@@ -69,7 +69,7 @@ AgentAssignment = {role: string, instructions: string, files: [Path],
 AgentFacility.commission(AgentAssignment) -> result matching result_schema
 ~~~
 
-`stop` signals cancellation of this assignment. `Tool` is a selected tool available to the assignment. A missing prepared artifact requires a blocking explanation. Each deferred check names the check and why it could not run. Draw numbers begin at `first_number`. Loam binds draw diagnostics to sample IDs. Reserve the return diagnostic for a run-wide cause. The answer’s question is its local ID.
+`stop` signals cancellation of this assignment. `Tool` is a selected tool available to the assignment. A missing prepared artifact requires a blocking explanation. Each deferred check names the check and why it could not run. Validation warnings describe known concerns, such as a bound loader without a path to any declared saver. Loam records them on the change without blocking acceptance or execution or requesting correction. Draw numbers begin at `first_number`. Loam binds draw diagnostics to sample IDs. Reserve the return diagnostic for a run-wide cause. The answer’s question is its local ID.
 
 ## 2. Discovery and equipment
 
@@ -107,7 +107,7 @@ Direct outputs map by unique measurement name. Unnamed judgments map by type and
 
 An installed adapter may implement `MediaInspector`. The caller authorizes the path before use. Both methods are asynchronous, bounded, read-only and cancellable. No offline reader depends on them.
 
-- `inspect_media(path)` returns immutable `MediaFacts` with kind (image, video or unknown), media_type, optional width, height, duration_seconds, codec and has_audio. Report a MediaIssue and reason for unsupported media (`unsupported`), missing decoder (`decoder`), invalid content (`corrupt`) or exceeded limits (`limit`). Distinguish temporary capacity exhaustion (`busy`), cancellation (`cancelled`) and unavailable file access (`unavailable`). Callers can retry a transient failure. Inspection alone establishes neither browser playback nor full stream validity.
+- `inspect_media(path)` returns immutable `MediaFacts` with kind (image, video or unknown), media_type, optional width, height, duration_seconds, codec, has_audio and frame_count. Report frame_count only when full validation counted the decoded video frames. Leave it unknown on partial inspection or sampling. Report a MediaIssue and reason for unsupported media (`unsupported`), missing decoder (`decoder`), invalid content (`corrupt`) or exceeded limits (`limit`). Distinguish temporary capacity exhaustion (`busy`), cancellation (`cancelled`) and unavailable file access (`unavailable`). Callers can retry a transient failure. Inspection alone establishes neither browser playback nor full stream validity.
 - `media_frame(path, time_seconds)` takes a finite clip-relative time and returns one bounded still as `MediaFrame` with content bytes, media_type, actual clip-relative time_seconds, stream pts and rational time_base string. Raise `MediaFrameError(issue, reason)`, a ValueError with a typed issue and actionable message, for an unavailable frame. Keep requested time and source identity with the returned facts. Derived frames have no output or sample identity. Studio owns authorization and cumulative reply budgets.
 
 ## 3. Review and manual editing

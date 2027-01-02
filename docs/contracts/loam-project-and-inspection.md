@@ -98,7 +98,8 @@ Change = common fields plus {
                controls: Object, limits: Object, summary: string?, execution: ExecutionSpec?},
   rubric: Rubric, artifact: string?, controls: string?,
   companions: [{role: string, path: string}],
-  diff: [FileDelta], summary: string?, corrections: [Correction]
+  diff: [FileDelta], summary: string?, corrections: [Correction],
+  builder_batch: ("none" | "submitted" | "rejected" | "applied")?, warnings: [string]
 }
 FileDelta = {path: string, action: "add" | "modify" | "remove", patch: string?}
 Correction = {number: integer, cause: Diagnostic, diff: [FileDelta],
@@ -114,6 +115,8 @@ An import yields a completed root with no parent or initial run. From-scratch co
 `artifact` names the executable file or directory under this change's artifact directory. `controls` names the JSON object describing its effective execution interface. Both are null when nothing was retained. Domain-specific fields are readable as data without importing the adapter. Preserve a reviewed preview as a companion with role `reference_image`. A reference image may use an additive project original directly. The same file may have distinct roles in different records. A companion is never a sample, scored output or graph edge.
 
 The diff lists changed files against the actual parent, or an empty basis for roots. Paths are relative to the executable tree, using the filename for a single file. Use unified text patches where possible. For binary changes the action and the two retained file contents establish the difference. Exclude companions and run files. Show controls separately. A summary is descriptive only.
+
+For a delegated instruction, `builder_batch` describes the latest batch returned by Builder. Null or absent means unknown or inapplicable. `none` means no batch returned, even if Builder inspected or copied a starter. `submitted` means application is unconfirmed. `rejected` means application was refused. `applied` means the adapter accepted the batch, including a valid empty edit list. Validation and execution can still fail. A correction that returns no batch preserves the preceding disposition. Check artifact presence separately. `warnings` holds nonblocking notices from validation of the current candidate.
 
 Keep objections and corrections in order. Each correction identifies the cause and the delta from the preceding candidate. A correction with no edit has an empty delta. If a changed candidate fails validation before its own execution, the preceding execution stays in correction history. Attempts that were subsequently edited contribute diagnostics, timing and usage to construction. Their files never enter the final gallery. Reserve `details.superseded_paths` on the correction cause for the list of reported project-relative file paths excluded from future executions. Resolve those paths within the currently opened project. Full intermediate artifacts are unnecessary. Only delegated instructions permit automatic correction. Exact edits and supplied candidates either stand as submitted or fail.
 
@@ -227,7 +230,7 @@ The table describes the shared reader. The [Python API](../../README.md#reader-a
 | Open(directory) | Current root, project name, adapter, settings and defaults. Distinguish an empty project from an absent or unreadable manifest. |
 | Changes(), Roots(), Change(id) | All attempts, parentless attempts or one record. Include failed and unfinished records with their states. Expose artifact presence and basis eligibility separately. |
 | Parent(id), References(id), Children(id), Descendants(id), Lineage(id) | Direct parent or null, references in declared order, direct or transitive parent-linked children, or the inclusive path from tip to root. Never follow reference edges for ancestry. |
-| Submission(id), Construction(id) | Original reusable request including parent, references and rubric, or actual artifact, controls, companions, diff, summary, ordered corrections and diagnostics. Missing source material is reported explicitly. |
+| Submission(id), Construction(id) | Original reusable request including parent, references and rubric, or actual artifact, controls, companions, diff, summary, Builder batch disposition, warnings, ordered corrections and diagnostics. Missing source material is reported explicitly. |
 | Runs(change), Run(id), Sample(id), Output(id) | Recorded executions, individual facts, counts, ownership and subject identities. Resolve sample and file back to run and change. |
 | SubmittedFile(sample) | Resolve a recorded `submitted.file` filename within its owning run's submitted directory. Report a missing file separately from an absent or malformed filename. Never infer a submission from a draw number. |
 | Resolve(path), Files(run) | Current location and presence of a declared file or tree. List recorded outputs including missing ones and separately identify available late paths and unrecorded files in any isolated run output directory. An inaccessible, non-regular or redirected output is unavailable, even when a link points to another file inside this project. |

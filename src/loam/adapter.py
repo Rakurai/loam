@@ -81,6 +81,7 @@ class Validation:
     checked: list[str] = field(default_factory=list)
     diagnostics: list[Diagnostic] = field(default_factory=list)
     deferred: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -186,6 +187,7 @@ class MediaFacts:
     has_audio: bool | None = None
     issue: MediaIssue | None = None
     reason: str | None = None
+    frame_count: int | None = None
 
 
 @dataclass(frozen=True)

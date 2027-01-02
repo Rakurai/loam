@@ -48,6 +48,7 @@ def test_lineage(comfy: Reader):
     assert comfy.parent("C") is None
     assert isinstance(comfy.change("D"), Change)
     assert comfy.change("D").outcome == "failed"
+    assert comfy.change("D").builder_batch is None
     assert comfy.submission("D").parent == "C"
     assert comfy.eligible_basis("C")
     with pytest.raises(ReaderError) as e:

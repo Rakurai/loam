@@ -293,6 +293,8 @@ class Reader:
             companions=c.companions,
             diff=c.diff,
             summary=c.summary,
+            builder_batch=c.builder_batch,
+            warnings=c.warnings,
             corrections=c.corrections,
             diagnostics=c.diagnostics,
             missing=[p for p in dict.fromkeys(paths) if not present(p)],
