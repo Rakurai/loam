@@ -102,7 +102,8 @@ Change = common fields plus {
   builder_batch: ("none" | "submitted" | "rejected" | "applied")?, warnings: [string]
 }
 FileDelta = {path: string, action: "add" | "modify" | "remove", patch: string?}
-Correction = {number: integer, cause: Diagnostic, diff: [FileDelta],
+Correction = {number: integer, cause: Diagnostic, additional_causes: [Diagnostic],
+              diff: [FileDelta],
               started_at: Time, ended_at: Time?}
 ExecutionSpec = {count: positive integer, inputs: Inputs,
                  scoring: "original" | "none" | Rubric}
@@ -118,7 +119,7 @@ The diff lists changed files against the actual parent, or an empty basis for ro
 
 For a delegated instruction, `builder_batch` describes the latest batch returned by Builder. Null or absent means unknown or inapplicable. `none` means no batch returned, even if Builder inspected or copied a starter. `submitted` means application is unconfirmed. `rejected` means application was refused. `applied` means the adapter accepted the batch, including a valid empty edit list. Validation and execution can still fail. A correction that returns no batch preserves the preceding disposition. Check artifact presence separately. `warnings` holds nonblocking notices from validation of the current candidate.
 
-Keep objections and corrections in order. Each correction identifies the cause and the delta from the preceding candidate. A correction with no edit has an empty delta. If a changed candidate fails validation before its own execution, the preceding execution stays in correction history. Attempts that were subsequently edited contribute diagnostics, timing and usage to construction. Their files never enter the final gallery. Reserve `details.superseded_paths` on the correction cause for the list of reported project-relative file paths excluded from future executions. Resolve those paths within the currently opened project. Full intermediate artifacts are unnecessary. Only delegated instructions permit automatic correction. Exact edits and supplied candidates either stand as submitted or fail.
+Keep objections and corrections in order. When a correction starts, record the first candidate objection in `cause` and all remaining objections in `additional_causes` in order. Older records without this list retain their first cause. When the correction ends, record the delta from the preceding candidate. A correction with no edit has an empty delta. If a changed candidate fails validation before its own execution, the preceding execution stays in correction history. Attempts that were subsequently edited contribute diagnostics, timing and usage to construction. Their files never enter the final gallery. Reserve `details.superseded_paths` on the correction cause for the list of reported project-relative file paths excluded from future executions. Resolve those paths within the currently opened project. Full intermediate artifacts are unnecessary. Only delegated instructions permit automatic correction. Exact edits and supplied candidates either stand as submitted or fail.
 
 ### Which outcome belongs where?
 

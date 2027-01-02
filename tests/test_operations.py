@@ -154,7 +154,17 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
         async def execute(self, ctx, assignment, report):
             if json.loads(assignment.artifact.read_text())["size"] == 377:
                 await report.finished(
-                    1, "failed", {}, [Diagnostic(category="candidate", message="unsupported size")]
+                    1,
+                    "failed",
+                    {},
+                    [
+                        Diagnostic(category="candidate", message="unsupported size"),
+                        Diagnostic(
+                            category="candidate",
+                            message="Expected 48 channels, received 16",
+                            details={"node": "7"},
+                        ),
+                    ],
                 )
                 return ExecutionResult()
             await report.submitted(1, {"seed": 12})
@@ -170,6 +180,8 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
     assert reader.construction(cid).warnings == ["Unused output at size 336"]
     [correction] = change.corrections
     assert "unsupported size" in correction.cause.message
+    [shape] = correction.additional_causes
+    assert shape.message == "Expected 48 channels, received 16" and shape.details["node"] == "7"
     assert "336" in correction.diff[0].patch
     assert json.loads((reader.root / change.controls).read_text())["policy"] == "fixed"
     assert [row.input_tokens for row in change.usage] == [3, 3]
@@ -202,7 +214,10 @@ async def test_failed_work_preserves_last_builder_batch(project, monkeypatch, fa
             if failure == "application_interrupted":
                 raise OSError("storage unavailable")
             if failure == "correction_stalled":
-                return controls, [Diagnostic(category="candidate", message="invalid binding")]
+                return controls, [
+                    Diagnostic(category="candidate", message="invalid binding"),
+                    Diagnostic(category="candidate", message="missing loader"),
+                ]
             return await super().apply_edits(ctx, candidate, edits, controls, changes, basis)
 
         async def validate(self, ctx, candidate, basis, controls):
@@ -247,6 +262,8 @@ async def test_failed_work_preserves_last_builder_batch(project, monkeypatch, fa
         assert change.outcome == "failed" and not reopened.runs(cid)
     if failure == "correction_stalled":
         assert change.corrections[0].cause.message == "invalid binding"
+        [missing] = change.corrections[0].additional_causes
+        assert missing.message == "missing loader"
     elif failure == "validation_failed":
         assert change.artifact and change.diagnostics[0].message == "incompatible shape"
     elif failure == "limit_after_starter":

@@ -151,7 +151,15 @@ class Work(Job):
                 before = folder / "attempts" / str(attempt) / candidate.name
                 if attempt and candidate.exists():
                     copy(candidate, before)
-                started = now()
+                if attempt:
+                    c.corrections.append(
+                        m.Correction(
+                            number=attempt,
+                            cause=objections[0],
+                            additional_causes=objections[1:],
+                            started_at=now(),
+                        )
+                    )
                 c.phase = "Correcting" if attempt else "Building"
                 self.feed.phase(
                     c.id,
@@ -214,15 +222,8 @@ class Work(Job):
                 finally:
                     retain()
                     if attempt:
-                        c.corrections.append(
-                            m.Correction(
-                                number=attempt,
-                                cause=objections[0],
-                                diff=diff(before, candidate),
-                                started_at=started,
-                                ended_at=now(),
-                            )
-                        )
+                        c.corrections[-1].diff = diff(before, candidate)
+                        c.corrections[-1].ended_at = now()
             else:
                 retain()
             self.guard(c)

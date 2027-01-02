@@ -215,6 +215,7 @@ class FileDelta(Model):
 class Correction(Model):
     number: int
     cause: Diagnostic
+    additional_causes: list[Diagnostic] = Field(default_factory=list)
     diff: list[FileDelta] = Field(default_factory=list)
     started_at: Timestamp
     ended_at: Timestamp | None = None
