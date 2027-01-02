@@ -179,6 +179,7 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
     assert change.id == cid and change.outcome == "completed"
     assert reader.construction(cid).warnings == ["Unused output at size 336"]
     [correction] = change.corrections
+    assert correction.stage == "execution"
     assert "unsupported size" in correction.cause.message
     [shape] = correction.additional_causes
     assert shape.message == "Expected 48 channels, received 16" and shape.details["node"] == "7"
@@ -205,6 +206,8 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
         ("application_interrupted", "submitted"),
         ("correction_stalled", "rejected"),
         ("validation_failed", "applied"),
+        ("validation_stalled", "applied"),
+        ("execution_stalled", "applied"),
         ("execution_failed", "applied"),
     ],
 )
@@ -221,16 +224,19 @@ async def test_failed_work_preserves_last_builder_batch(project, monkeypatch, fa
             return await super().apply_edits(ctx, candidate, edits, controls, changes, basis)
 
         async def validate(self, ctx, candidate, basis, controls):
-            if failure == "validation_failed":
+            if failure in ("validation_failed", "validation_stalled"):
                 return Validation(
                     diagnostics=[Diagnostic(category="candidate", message="incompatible shape")]
                 )
             return Validation()
 
         async def execute(self, ctx, assignment, report):
-            await report.finished(
-                1, "failed", {}, [Diagnostic(category="other", message="render unavailable")]
+            cause = (
+                Diagnostic(category="candidate", message="incompatible shape")
+                if failure == "execution_stalled"
+                else Diagnostic(category="other", message="render unavailable")
             )
+            await report.finished(1, "failed", {}, [cause])
             return ExecutionResult()
 
     class Model(Builder):
@@ -248,7 +254,7 @@ async def test_failed_work_preserves_last_builder_batch(project, monkeypatch, fa
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Model)
     _, reader, _ = project
-    limits = {"correction_rounds": 1 if failure == "correction_stalled" else 0}
+    limits = {"correction_rounds": 1 if failure.endswith("_stalled") else 0}
     cid, task = await start(project, Scripted(), execution={"count": 1}, limits=limits)
     await task
     reopened = Reader(reader.root)
@@ -260,7 +266,12 @@ async def test_failed_work_preserves_last_builder_batch(project, monkeypatch, fa
         assert run.outcome == "failed"
     else:
         assert change.outcome == "failed" and not reopened.runs(cid)
-    if failure == "correction_stalled":
+    if failure in ("validation_stalled", "execution_stalled"):
+        [correction] = change.corrections
+        assert correction.stage == ("execution" if failure == "execution_stalled" else "validation")
+        assert correction.cause.message == "incompatible shape"
+    elif failure == "correction_stalled":
+        assert change.corrections[0].stage == "application"
         assert change.corrections[0].cause.message == "invalid binding"
         [missing] = change.corrections[0].additional_causes
         assert missing.message == "missing loader"
@@ -319,13 +330,24 @@ def test_service_rejects_bad_input_and_distinguishes_bugs(monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
-async def test_stop_keeps_usage_from_the_last_agent_result(project, monkeypatch):
+@pytest.mark.parametrize("during_repair", [False, True])
+async def test_stop_keeps_usage_and_any_prior_execution_failure(
+    project, monkeypatch, during_repair
+):
     ready, stop = asyncio.Event(), asyncio.Event()
+
+    class FailedRender(Adapter):
+        async def execute(self, ctx, assignment, report):
+            await report.finished(
+                1, "failed", {}, [Diagnostic(category="candidate", message="unsupported size")]
+            )
+            return ExecutionResult()
 
     class Interrupted(Builder):
         async def receive_response(self):
-            ready.set()
-            await stop.wait()
+            if self.resume or not during_repair:
+                ready.set()
+                await stop.wait()
             async for message in super().receive_response():
                 yield message
 
@@ -334,15 +356,19 @@ async def test_stop_keeps_usage_from_the_last_agent_result(project, monkeypatch)
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Interrupted)
     engine, reader, _ = project
-    cid, task = await start(project, Adapter())
+    cid, task = await start(project, FailedRender(), execution={"count": 1})
     async with asyncio.timeout(3):
         await ready.wait()
         await engine.stop(reader.root, cid)
         await task
     change = reader.change(cid)
     assert change.outcome == "stopped"
-    [usage] = change.usage
-    assert (usage.input_tokens, usage.output_tokens) == (3, 1)
+    if during_repair:
+        [correction] = change.corrections
+        assert correction.stage == "execution" and correction.ended_at
+        assert correction.cause.message == "unsupported size"
+    usage = [(u.input_tokens, u.output_tokens) for u in change.usage]
+    assert usage == [(3, 1)] * (2 if during_repair else 1)
 
 
 @pytest.mark.asyncio

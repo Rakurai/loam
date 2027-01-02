@@ -75,6 +75,22 @@ class Work(Job):
         finally:
             self.active(o.id, False)
 
+    def begin_correction(
+        self, c: m.Change, stage: m.CorrectionStage, objections: list[m.Diagnostic]
+    ) -> None:
+        """Keep the failed stage even if the next Builder call never starts."""
+        c.corrections.append(
+            m.Correction(
+                number=len(c.corrections) + 1,
+                stage=stage,
+                cause=objections[0],
+                additional_causes=objections[1:],
+                started_at=now(),
+            )
+        )
+        c.phase = "Correcting"
+        self.save(c)
+
     async def construct(self, c: m.Change) -> None:
         sub = c.submission
         folder = self.root / "changes" / c.id
@@ -151,23 +167,15 @@ class Work(Job):
                 before = folder / "attempts" / str(attempt) / candidate.name
                 if attempt and candidate.exists():
                     copy(candidate, before)
-                if attempt:
-                    c.corrections.append(
-                        m.Correction(
-                            number=attempt,
-                            cause=objections[0],
-                            additional_causes=objections[1:],
-                            started_at=now(),
-                        )
-                    )
-                c.phase = "Correcting" if attempt else "Building"
+                if not attempt:
+                    c.phase = "Building"
+                    self.save(c)
                 self.feed.phase(
                     c.id,
                     "correction" if attempt else "building",
                     f"{c.phase} · attempt {attempt + 1}",
                     attempt=attempt + 1,
                 )
-                self.save(c)
                 inspection = None
                 if not attempt and b:
                     inspection = await self.inspect(ctx, sub, candidate)
@@ -254,6 +262,7 @@ class Work(Job):
                         for d in result.diagnostics
                         if d.category != "candidate" and d not in c.diagnostics
                     )
+                    self.begin_correction(c, "application" if invalid else "validation", objections)
                     continue
                 c.diagnostics.extend(d for d in result.diagnostics if d not in c.diagnostics)
                 self.finish(c, "failed")
@@ -447,6 +456,7 @@ class Work(Job):
                     excluded_paths = [o.path for o in run.outputs] + run.late_files
                     if excluded_paths:
                         defects[0].superseded_paths = excluded_paths
+                    self.begin_correction(c, "execution", defects)
                     path.rename(target)
                     return defects
                 c.diagnostics.append(m.DiagnosticRef(run=run.id))

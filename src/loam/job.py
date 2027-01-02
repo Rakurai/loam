@@ -87,6 +87,8 @@ class Job:
                 m.Diagnostic(category="stop", message=f"Stopped during {item.phase}")
             )
         item.ended_at = now()
+        if isinstance(item, m.Change) and item.corrections and not item.corrections[-1].ended_at:
+            item.corrections[-1].ended_at = item.ended_at
         item.outcome = outcome
         self.pending[item.id] = item
         self.flush()

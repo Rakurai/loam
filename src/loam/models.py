@@ -212,7 +212,11 @@ class FileDelta(Model):
     patch: str | None = None
 
 
+CorrectionStage = Literal["application", "validation", "execution"]
+
+
 class Correction(Model):
+    stage: CorrectionStage | None = None
     number: int
     cause: Diagnostic
     additional_causes: list[Diagnostic] = Field(default_factory=list)
