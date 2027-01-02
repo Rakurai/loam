@@ -54,9 +54,9 @@ class Work(Job):
                 self.save(o)
                 self.active(o.id, True)
                 ctx = self.context(o, [], [])
-                ctx.agents = Judge(self, o)
+                ctx.agents = Judge(self, o, ctx)
                 count = len(o.subjects)
-                await score(self.root, self.adapter, ctx, o, lambda: self.save(o))
+                await score(self.root, self.adapter, ctx, o, lambda: self.save(o), source)
                 self.active(o.id, False)
                 self.guard(o)
                 if count != len(o.subjects):
@@ -163,7 +163,7 @@ class Work(Job):
                     inspection = await self.inspect(ctx, sub, candidate)
                     self.guard(c)
                 try:
-                    async with self.slot(c.id, "agents_per_model", model):
+                    async with self.slot(c.id, model, resume=ctx):
                         self.guard(c)
                         result_edit, start = await facility.build(
                             c,
@@ -206,7 +206,6 @@ class Work(Job):
                     for issue in invalid:
                         issue.details["not_applied"] = True
                 finally:
-                    self.active(c.id, True)
                     retain()
                     if attempt:
                         c.corrections.append(
@@ -325,7 +324,7 @@ class Work(Job):
         lock = self.engine.slots.setdefault(("change", self.root, c.id), asyncio.Semaphore(1))
         if lock.locked():
             self.feed.phase(key, "waiting", "Waiting for prior execution", wait="execution")
-        async with lock, self.slot(key, "executions_per_project", str(self.root)):
+        async with lock, self.slot(key, str(self.root)):
             self.guard(self.primary)
             scoring = run.settings["scoring"]
             rubric = (
@@ -347,7 +346,8 @@ class Work(Job):
                 self.save(run)
             b = basis(self.root, c)
             assert b
-            runs = self.reader.runs(c.id)
+            runs = await asyncio.to_thread(self.reader.runs, c.id)
+            self.guard(self.primary)
             n = 1 + max((s.number for r in runs for s in r.samples), default=0)
             prior = {self.root / o.path for r in runs for o in r.outputs}
             prior.update(self.root / p for r in runs for p in r.late_files)

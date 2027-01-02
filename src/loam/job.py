@@ -157,21 +157,23 @@ class Job:
         )
 
     @asynccontextmanager
-    async def slot(self, key: str, name: str, identity: str) -> AsyncIterator[None]:
+    async def slot(
+        self, key: str, identity: str, *, resume: Context | None = None
+    ) -> AsyncIterator[None]:
+        name = "agents_per_model" if resume else "executions_per_project"
         count = self.engine.limits()["capacity"][name]
         sem = self.engine.slots.setdefault((name, identity), asyncio.Semaphore(count))
         self.active(key, False)
-        agent = name == "agents_per_model"
         if sem.locked():
             self.feed.phase(
                 key,
                 "waiting",
-                "Waiting for model capacity" if agent else "Waiting for execution capacity",
-                wait="model" if agent else "execution",
+                "Waiting for model capacity" if resume else "Waiting for execution capacity",
+                wait="model" if resume else "execution",
             )
         async with sem:
             self.active(key, True)
-            if agent:
+            if resume:
                 role = "Builder" if isinstance(self.live[key][0], m.Change) else "Judge"
                 self.feed.phase(key, "assigned", f"{role} assigned", source="Agents")
             else:
@@ -179,7 +181,11 @@ class Job:
             try:
                 yield
             finally:
-                self.active(key, False)
+                if resume:
+                    # Resume the caller with a deadline excluding the capacity wait.
+                    resume.queued(False)
+                else:
+                    self.active(key, False)
 
     def facility(self, item: Item, model: str) -> Facility:
         def notify(kind: str, label: str) -> None:
@@ -272,7 +278,8 @@ class Job:
 
 
 class Judge:
-    def __init__(self, job: Job, item: m.Observation):
+    def __init__(self, job: Job, item: m.Observation, context: Context):
+        self.context = context
         self.job, self.item = job, item
         self.model = job.models["judge"]
 
@@ -281,7 +288,7 @@ class Judge:
         j, o = self.job, self.item
         j.guard(o)
         model = j.models["judge"]
-        async with j.slot(o.id, "agents_per_model", model):
+        async with j.slot(o.id, model, resume=self.context):
             j.guard(o)
             agent = j.facility(o, model)
             try:
@@ -289,4 +296,3 @@ class Judge:
             finally:
                 self.model = agent.model
                 j.feed.phase(o.id, "scoring", "Scoring", level="detail")
-                j.active(o.id, True)

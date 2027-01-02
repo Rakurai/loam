@@ -21,6 +21,23 @@ from .validation import LIMIT_KEYS, validate, validate_limits
 from .work import Work
 
 
+def known_target(root: Path, id: str) -> bool:
+    r = Reader(root, snapshot=True)
+    changes = r.changes()
+    return (
+        any(c.id == id for c in changes)
+        or any(o.id == id for o in r.observations())
+        or any(x.id == id for c in changes for x in r.runs(c.id))
+    )
+
+
+def history(root: Path, kind: str) -> tuple[dict[str, m.Change], list[m.Run]]:
+    reader = Reader(root, snapshot=True)
+    changes = {c.id: c for c in reader.changes()}
+    runs = [x for c in changes for x in reader.runs(c)] if kind == "observe" else []
+    return changes, runs
+
+
 class Engine:
     def __init__(self, settings: Object):
         self.settings = settings
@@ -93,29 +110,27 @@ class Engine:
             for item, kind in [job.live[i]]
         ]
 
-    def stop(self, root: Path, id: str) -> Object:
-        job = self.jobs.get((root, id))
+    def owner(self, root: Path, id: str) -> Job | None:
+        # A completed change may still own execution and observation work.
+        return self.jobs.get((root, id)) or next(
+            (
+                j
+                for (p, _), j in self.jobs.items()
+                if p == root and isinstance(j.primary, m.Change) and j.primary.id == id
+            ),
+            None,
+        )
+
+    async def stop(self, root: Path, id: str) -> Object:
+        job = self.owner(root, id)
+        if not job:
+            known = await asyncio.to_thread(known_target, root, id)
+            job = self.owner(root, id)
+            if not job:
+                if known:
+                    return {"signaled": []}
+                raise error("id", "Unknown target")
         targets = {id}
-        if not job:
-            # A completed change may still own execution and observation work.
-            job = next(
-                (
-                    j
-                    for (p, _), j in self.jobs.items()
-                    if p == root and isinstance(j.primary, m.Change) and j.primary.id == id
-                ),
-                None,
-            )
-        if not job:
-            r = Reader(root, snapshot=True)
-            changes = r.changes()
-            if (
-                any(c.id == id for c in changes)
-                or any(o.id == id for o in r.observations())
-                or any(x.id == id for c in changes for x in r.runs(c.id))
-            ):
-                return {"signaled": []}
-            raise error("id", "Unknown target")
         if isinstance(job.primary, m.Change) and id == job.primary.id:
             job.stop_all = True
             targets = set(job.live)
@@ -143,11 +158,13 @@ class Engine:
                 job.dirty.set()
         return {"signaled": sorted(targets)}
 
-    def submit(
+    async def submit(
         self, r: Reader, a: Adapter, kind: str, request: Object, reviews: ReviewStore
     ) -> Object:
         root = r.root
-        known = {c.id: c for c in r.changes()}
+        known, runs = await asyncio.to_thread(history, root, kind)
+        # Use current project settings and claim reviews only after the scan.
+        live_reader = Reader(root)
         review_controls = None
         if kind == "change" and isinstance(request, dict):
             request = request.copy()
@@ -172,14 +189,14 @@ class Engine:
             request,
             root,
             a,
-            r.project.settings,
-            r.project.defaults,
+            live_reader.project.settings,
+            live_reader.project.defaults,
             self.limits(),
             known,
-            [x for c in known for x in r.runs(c)] if kind == "observe" else [],
+            runs,
             review_controls,
         )
-        identity = m.Adapter(name=r.project.adapter, revision=a.describe()["revision"])
+        identity = m.Adapter(name=live_reader.project.adapter, revision=a.describe()["revision"])
         common: dict[str, Any] = {
             "id": uid(),
             "adapter": identity,
@@ -219,7 +236,7 @@ class Engine:
                 dict(common, rubric=d["rubric"], subjects=d["subjects"])
             )
 
-        job = Work(self, Reader(root), a, item, d["limits"])
+        job = Work(self, live_reader, a, item, d["limits"])
         try:
             if handle and isinstance(item, m.Change):
                 reviews.stage(root, handle, item)

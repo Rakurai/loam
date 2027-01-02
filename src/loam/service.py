@@ -125,11 +125,11 @@ async def invoke(call: str, d: Object) -> object:
             raise Refused(issues)
         write(root, p)
         return p
-    reader = Reader(root, snapshot=True)
+    if call == "stop":
+        return await engine.stop(root, d["id"])
+    reader = await asyncio.to_thread(Reader, root, snapshot=True)
     if call == "activity":
         return engine.activity(root)
-    if call == "stop":
-        return engine.stop(root, d["id"])
     if call == "discard":
         return reviews.discard(root, d["handle"])
     p = reader.project
@@ -146,7 +146,7 @@ async def invoke(call: str, d: Object) -> object:
             root, a, p.settings, reader.change(d["change"]), Path(d["destination"]).resolve()
         )
     if call in {"change", "execute", "observe"}:
-        return engine.submit(reader, a, call, d["request"], reviews)
+        return await engine.submit(reader, a, call, d["request"], reviews)
     raise error("request", "Unknown call")
 
 

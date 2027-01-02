@@ -131,13 +131,15 @@ def project(tmp_path, monkeypatch):
 
 def attempts_for(reader, cid):
     index = reader.root / ".loam" / "agents" / "index.jsonl"
-    return [item for item in map(json.loads, index.read_text().splitlines()) if item["record"] == cid]
+    return [
+        item for item in map(json.loads, index.read_text().splitlines()) if item["record"] == cid
+    ]
 
 
-def start(project, adapter, **request):
+async def start(project, adapter, **request):
     engine, reader, reviews = project
     request["source"] = {"kind": "instruction", "instruction": "build"}
-    cid = engine.submit(reader, adapter, "change", request, reviews)["id"]
+    cid = (await engine.submit(reader, adapter, "change", request, reviews))["id"]
     job = engine.jobs[reader.root, cid]
     return cid, job.task
 
@@ -157,7 +159,7 @@ async def test_one_correction_preserves_usage_and_cached_submission(project):
             return ExecutionResult(limitation="cached")
 
     engine, reader, _ = project
-    cid, task = start(project, Cached(), execution={"count": 2})
+    cid, task = await start(project, Cached(), execution={"count": 2})
     await task
     [change] = reader.changes()
     assert change.id == cid and change.outcome == "completed"
@@ -193,7 +195,7 @@ async def test_expiry_during_attached_scoring_ends_both_records(project, monkeyp
             await asyncio.Event().wait()
 
     engine, reader, _ = project
-    cid, task = start(
+    cid, task = await start(
         project,
         Busy(),
         execution={"count": 2},
@@ -242,10 +244,10 @@ async def test_stop_keeps_usage_from_the_last_agent_result(project, monkeypatch)
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Interrupted)
     engine, reader, _ = project
-    cid, task = start(project, Adapter())
+    cid, task = await start(project, Adapter())
     async with asyncio.timeout(3):
         await ready.wait()
-        engine.stop(reader.root, cid)
+        await engine.stop(reader.root, cid)
         await task
     change = reader.change(cid)
     assert change.outcome == "stopped"
@@ -262,7 +264,7 @@ async def test_aborted_stream_retains_initialized_session(project, monkeypatch):
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", LostConnection)
     _, reader, _ = project
-    cid, task = start(project, Adapter())
+    cid, task = await start(project, Adapter())
     await task
     [entry] = attempts_for(reader, cid)
     assert entry["session"] == "partial-session" and entry["outcome"] == "failed"
@@ -282,14 +284,16 @@ async def test_model_media_failure_keeps_cause_without_exposing_provider_text(pr
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Rejected)
     engine, reader, _ = project
-    cid, task = start(project, Adapter())
+    cid, task = await start(project, Adapter())
     await task
     change = reader.change(cid)
     assert change.outcome == "failed" and not change.corrections
     diagnostic = change.diagnostics[-1]
     assert diagnostic.category == "infrastructure" and "media" in diagnostic.message
     assert "private-content" not in diagnostic.message
-    assert all("private-content" not in e.label for e in engine.feeds[reader.root].snapshot().history)
+    assert all(
+        "private-content" not in e.label for e in engine.feeds[reader.root].snapshot().history
+    )
 
 
 @pytest.mark.asyncio
@@ -332,7 +336,7 @@ async def test_prose_json_after_skill_fails_with_diagnostic_and_usage(project, m
                 yield message
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", ProseOnly)
-    cid, task = start(project, Equipped())
+    cid, task = await start(project, Equipped())
     await task
     change = reader.change(cid)
     assert change.outcome == "failed" and change.artifact is None
@@ -354,7 +358,7 @@ async def test_builder_timeout_fails_once_without_publishing_template(project, m
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Timeout)
     _, reader, _ = project
-    cid, task = start(project, Adapter())
+    cid, task = await start(project, Adapter())
     await task
     change = reader.change(cid)
     assert change.outcome == "failed" and change.artifact is None
@@ -427,7 +431,7 @@ async def test_missing_dependency_is_retained_and_not_sent_for_correction(projec
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Correction)
     _, reader, _ = project
-    cid, task = start(project, Mixed())
+    cid, task = await start(project, Mixed())
     await task
     change = reader.change(cid)
     assert change.outcome == "completed" and len(change.corrections) == 1
@@ -468,7 +472,7 @@ async def test_rejection_reports_only_retained_edits_and_absent_targets(
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Recording)
     _, reader, _ = project
-    cid, task = start(project, Sequenced())
+    cid, task = await start(project, Sequenced())
     await task
     change = reader.change(cid)
     assert change.outcome == "completed"
@@ -530,9 +534,9 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
     project, monkeypatch
 ):
     _, reader, _ = project
-    parent, task = start(project, Adapter(), controls={"original": True})
+    parent, task = await start(project, Adapter(), controls={"original": True})
     await task
-    ref, task = start(project, Adapter(), controls={"donor": True})
+    ref, task = await start(project, Adapter(), controls={"donor": True})
     await task
     donor = reader.change(ref)
     donor.summary = "Red kite"
@@ -577,7 +581,7 @@ async def test_builder_can_borrow_from_named_reference_without_replacing_parent(
             return controls, []
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", ReadReference)
-    cid, task = start(
+    cid, task = await start(
         project,
         Edit(),
         parent=parent,
@@ -655,13 +659,13 @@ async def test_live_roots_follow_correction_and_scoring_without_changing_stop(pr
 
     async with asyncio.timeout(4):
         assert not (await anext(messages)).items
-        cid, task = start(
+        cid, task = await start(
             project,
             adapter,
             execution={"count": 2},
             rubric={"questions": [{"id": "q", "measurement": "label"}]},
         )
-        other, sibling = start(project, adapter)
+        other, sibling = await start(project, adapter)
         queued = await wait_for(other, "model")
         assert queued.state == "queued" and queued.root == other
         live = {i.id: i for i in feed.snapshot().items}
@@ -684,16 +688,16 @@ async def test_live_roots_follow_correction_and_scoring_without_changing_stop(pr
         payload = snapshot.model_dump_json()
         assert "unsupported size" not in payload and "private" not in payload
         request = {"change": cid, "execution": {"count": 1, "scoring": "none"}}
-        later = engine.submit(reader, adapter, "execute", request, reviews)["id"]
+        later = (await engine.submit(reader, adapter, "execute", request, reviews))["id"]
         independent = engine.jobs[reader.root, later].task
         waiting = await wait_for(later, "execution")
         assert waiting.root == later and waiting.change_id == cid
         await messages.aclose()
-        assert engine.stop(reader.root, run.id)["signaled"] == [run.id]
+        assert (await engine.stop(reader.root, run.id))["signaled"] == [run.id]
         await executing.wait()
         live = {i.id: i for i in feed.snapshot().items}
         assert live[later].wait == "target" and live[obs.id].state == "active"
-        assert engine.stop(reader.root, cid)["signaled"] == [obs.id]
+        assert (await engine.stop(reader.root, cid))["signaled"] == [obs.id]
         complete.set()
         await asyncio.gather(task, independent)
         assert not feed.snapshot().items
@@ -733,10 +737,10 @@ async def test_inherited_unknown_measurement_survives_with_unavailable_evidence(
         "summaries": [{"id": "s", "operation": "fraction", "question": "q"}],
     }
     with pytest.raises(Refused) as caught:
-        start(project, adapter, rubric=rubric)
+        await start(project, adapter, rubric=rubric)
     assert caught.value.errors[0]["field"] == "rubric.questions.0.parameters.bad"
     question["measurement"] = "retired"
-    parent, task = start(project, adapter, rubric=rubric)
+    parent, task = await start(project, adapter, rubric=rubric)
     await task
     engine, _, reviews = project
     request = {
@@ -744,7 +748,7 @@ async def test_inherited_unknown_measurement_survives_with_unavailable_evidence(
         "execution": {"count": 1},
         "source": {"kind": "edits", "edits": [{"value": 128}]},
     }
-    child = engine.submit(reader, adapter, "change", request, reviews)["id"]
+    child = (await engine.submit(reader, adapter, "change", request, reviews))["id"]
     await engine.jobs[reader.root, child].task
     [obs] = reader.observations(change=child)
     assert obs.outcome == "completed" and obs.rubric == reader.change(parent).rubric
@@ -777,7 +781,7 @@ async def test_editable_copy_binds_construction_inputs_overlaid_by_initial_execu
 
     _, reader, reviews = project
     adapter = Copying()
-    cid, task = start(project, adapter)
+    cid, task = await start(project, adapter)
     await task
     change = reader.change(cid)
     change.submission.inputs = {"photo": ref("original"), "mask": ref("mask")}
@@ -834,24 +838,24 @@ async def test_stopping_an_observation_waiting_for_model_capacity_leaves_the_hol
 
     engine, reader, reviews = project
     adapter = Judged()
-    cid, task = start(project, adapter, execution={"count": 1, "scoring": "none"})
+    cid, task = await start(project, adapter, execution={"count": 1, "scoring": "none"})
     await task
     [run] = reader.runs(cid)
     question = {"id": "q", "scope": "run", "measurement": "m", "type": "integer"}
     request = {"subjects": [{"kind": "run", "id": run.id}], "rubric": {"questions": [question]}}
 
-    def observe():
-        oid = engine.submit(reader, adapter, "observe", request, reviews)["id"]
+    async def observe():
+        oid = (await engine.submit(reader, adapter, "observe", request, reviews))["id"]
         return oid, engine.jobs[reader.root, oid].task
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(agents.Facility, "commission", hold)
         async with asyncio.timeout(4):
-            first, first_task = observe()
+            first, first_task = await observe()
             await holding.wait()
             messages = engine.feeds[reader.root].messages()
             await anext(messages)
-            second, second_task = observe()
+            second, second_task = await observe()
             async for message in messages:
                 if isinstance(message, Activity) and any(
                     i.id == second and i.wait == "model" for i in message.items
@@ -860,13 +864,13 @@ async def test_stopping_an_observation_waiting_for_model_capacity_leaves_the_hol
             else:
                 pytest.fail("No model-capacity wait reached the subscriber")
             await messages.aclose()
-            assert engine.stop(reader.root, second)["signaled"] == [second]
+            assert (await engine.stop(reader.root, second))["signaled"] == [second]
             await second_task
             assert reader.observation(second).outcome == "stopped"
             assert not first_task.done()
             release.set()
             await first_task
-            third, third_task = observe()
+            third, third_task = await observe()
             await third_task
     assert reader.observation(first).outcome == "completed"
     assert [a.value for a in reader.observation(first).answers] == [1]
@@ -882,7 +886,7 @@ async def test_builder_sees_effective_workflow_when_inspection_succeeds(
     project, monkeypatch, available
 ):
     _, reader, _ = project
-    parent, task = start(project, Adapter(), controls={"unit": "px"})
+    parent, task = await start(project, Adapter(), controls={"unit": "px"})
     await task
     inspected = []
     messages = []
@@ -909,7 +913,7 @@ async def test_builder_sees_effective_workflow_when_inspection_succeeds(
         return {"location": "project", "path": f"private/{name}"}
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Capture)
-    child, task = start(
+    child, task = await start(
         project,
         Inspectable(),
         parent=parent,
@@ -967,12 +971,12 @@ async def test_shared_files_survive_correction_reopen_and_stop_without_directory
                 await report.finished(1, "completed", {}, [])
             else:
                 assert assignment.prior_outputs == {discarded, kept}
-                engine.stop(root, report.record_id)
+                await engine.stop(root, report.record_id)
                 late.write_text("late")
                 await report.late(2, late)
             return ExecutionResult()
 
-    cid, task = start(project, Shared(), execution={"count": 1})
+    cid, task = await start(project, Shared(), execution={"count": 1})
     await task
     [first] = reader.runs(cid)
     assert first.outcome == "completed"
@@ -985,8 +989,10 @@ async def test_shared_files_survive_correction_reopen_and_stop_without_directory
     root = moved
     reader = Reader(root)
     discarded, kept, late = (root / "shared" / p.name for p in (discarded, kept, late))
-    second = engine.submit(
-        reader, Shared(), "execute", {"change": cid, "execution": {"count": 1}}, reviews
+    second = (
+        await engine.submit(
+            reader, Shared(), "execute", {"change": cid, "execution": {"count": 1}}, reviews
+        )
     )["id"]
     await engine.jobs[root, second].task
     assert reader.run(second).outcome == "stopped"
@@ -1118,7 +1124,7 @@ async def test_relative_review_reuses_one_original_and_snapshots_layout_on_retry
     for _ in range(2):
         review = await reviews.prepare(root, Capture(), {}, source, None)
         request = {"source": {"kind": "import", "handle": review["handle"]}}
-        cid = engine.submit(reader, Capture(), "change", request, reviews)["id"]
+        cid = (await engine.submit(reader, Capture(), "change", request, reviews))["id"]
         assert not list((root / ".loam" / "reviews").rglob("graph.json"))
         await engine.jobs[root, cid].task
         change = reader.change(cid)
@@ -1165,7 +1171,9 @@ async def test_isolated_writer_scores_valid_question_despite_escaping_reference(
         }
         for name in ("reference", "escape")
     ]
-    cid, task = start(project, Local(), execution={"count": 1}, rubric={"questions": questions})
+    cid, task = await start(
+        project, Local(), execution={"count": 1}, rubric={"questions": questions}
+    )
     await task
     [run] = reader.runs(cid)
     assert reader.files(run.id).missing == []
@@ -1200,13 +1208,13 @@ async def test_dispatched_construction_settles_late_evidence_on_stop_or_expiry(p
             return ExecutionResult()
 
     engine, reader, _ = project
-    cid, task = start(project, Pending(), execution={"count": 1})
+    cid, task = await start(project, Pending(), execution={"count": 1})
     async with asyncio.timeout(3):
         await dispatched.wait()
         if expire:
             engine.jobs[reader.root, cid].limits["seconds"] = 0
         else:
-            assert engine.stop(reader.root, cid)["signaled"] == [cid]
+            assert (await engine.stop(reader.root, cid))["signaled"] == [cid]
         await task
     [run] = reader.runs(cid)
     assert run.outcome == ("failed" if expire else "stopped")
@@ -1312,7 +1320,7 @@ async def test_mixed_run_preserves_survivors_and_independent_answers(project):
 
     _, reader, _ = project
     q = {"id": "width", "scope": "output", "measurement": "width", "type": "integer"}
-    cid, task = start(project, Mixed(), execution={"count": 5}, rubric={"questions": [q]})
+    cid, task = await start(project, Mixed(), execution={"count": 5}, rubric={"questions": [q]})
     await task
     reopened = Reader(reader.root)
     [run] = reopened.runs(cid)
@@ -1343,7 +1351,7 @@ async def test_mixed_run_preserves_survivors_and_independent_answers(project):
 )
 async def test_blocked_builder_read_leaves_event_loop_available(project, monkeypatch, tool, source):
     engine, reader, _ = project
-    donor_id, setup = start(project, Adapter(), controls={"donor": True})
+    donor_id, setup = await start(project, Adapter(), controls={"donor": True})
     await setup
     donor = reader.change(donor_id)
     blocked = {
@@ -1377,7 +1385,7 @@ async def test_blocked_builder_read_leaves_event_loop_available(project, monkeyp
                 await super().query(prompt)
 
     monkeypatch.setattr(agents, "ClaudeSDKClient", Borrow)
-    cid, task = start(project, Adapter(), references=[donor_id])
+    cid, task = await start(project, Adapter(), references=[donor_id])
     try:
         await asyncio.wait_for(started.wait(), 2)
         assert engine.activity(reader.root)[0]["id"] == cid
@@ -1388,3 +1396,88 @@ async def test_blocked_builder_read_leaves_event_loop_available(project, monkeyp
     assert change.outcome == "completed"
     controls = json.loads((reader.root / change.controls).read_text())
     assert ("donor" in controls) == (tool == "start_from" and source != "template")
+
+
+@pytest.mark.asyncio
+async def test_allowance_counts_edits_and_scoring_after_model_waits(project, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from loam import job as job_module
+    from loam.adapter import AgentAssignment
+    from loam.models import Method
+
+    elapsed = 0
+    origin = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(job_module, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(
+        job_module,
+        "datetime",
+        SimpleNamespace(
+            now=lambda tz: origin + timedelta(seconds=elapsed), fromisoformat=datetime.fromisoformat
+        ),
+    )
+    engine, reader, _ = project
+    engine.configure({"models": {"builder": "shared", "judge": "shared"}})
+    capacity = asyncio.Semaphore(1)
+    engine.slots["agents_per_model", "shared"] = capacity
+    deadlines = []
+
+    class TimedBuilder(Builder):
+        async def receive_response(self):
+            nonlocal elapsed
+            elapsed += 5
+            async for response in super().receive_response():
+                yield response
+
+    async def judge(self, assignment):
+        nonlocal elapsed
+        elapsed += 3
+        return {}
+
+    class TimedAdapter(Adapter):
+        async def apply_edits(self, ctx, *args, **kwargs):
+            nonlocal elapsed
+            deadlines.append(ctx.deadline)
+            elapsed += 7
+            return await super().apply_edits(ctx, *args, **kwargs)
+
+        async def execute(self, ctx, assignment, report):
+            await capacity.acquire()
+            await report.finished(1, "completed", {}, [])
+            return ExecutionResult()
+
+        async def observe(self, ctx, questions, subjects, report):
+            nonlocal elapsed
+            await ctx.agents.commission(AgentAssignment("judge", "look", [], [], {}))
+            deadlines.append(ctx.deadline)
+            elapsed += 4
+            await report.answer(subjects[0].subject, questions[0].id, {"value": True}, Method())
+
+    monkeypatch.setattr(agents, "ClaudeSDKClient", TimedBuilder)
+    monkeypatch.setattr(agents.Facility, "commission", judge)
+    question = {"id": "done", "scope": "run", "measurement": "done", "type": "boolean"}
+    await capacity.acquire()
+    cid, task = await start(
+        project,
+        TimedAdapter(),
+        execution={"count": 1},
+        rubric={"questions": [question]},
+        limits={"seconds": 100},
+    )
+    job = engine.jobs[reader.root, cid]
+    messages = engine.feeds[reader.root].messages()
+    async with asyncio.timeout(4):
+        for remaining in (100, 88):
+            async for message in messages:
+                if isinstance(message, Activity) and any(i.wait == "model" for i in message.items):
+                    break
+            elapsed += 20
+            assert job.remaining() == remaining
+            capacity.release()
+        await task
+    await messages.aclose()
+    [obs] = reader.observations(change=cid)
+    assert obs.outcome == "completed"
+    assert job.remaining() == 81
+    assert deadlines == [origin + timedelta(seconds=s) for s in (120, 140)]

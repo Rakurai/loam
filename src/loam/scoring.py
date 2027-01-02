@@ -1,5 +1,6 @@
 """Translate retained records into adapter evidence without altering past answers."""
 
+import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -24,9 +25,11 @@ def subjects(run: Run, rubric: Rubric) -> list[Subject]:
     return items
 
 
-def evidence(r: Reader, s: Subject) -> Evidence:
+def evidence(r: Reader, s: Subject, source: Run | None = None) -> Evidence:
     if s.kind == "run":
-        run = r.run(s.id)
+        # The final write may be waiting for repair. Attached scoring already
+        # owns the computed result, even while disk still shows a live run.
+        run = source if source and source.id == s.id else r.run(s.id)
         count = sum(x.outcome == "completed" for x in run.samples)
         return Evidence(
             s,
@@ -86,9 +89,13 @@ def resolve(root: Path, x: Any) -> Any:
 
 
 async def score(
-    root: Path, adapter: Adapter, ctx: Context, record: Observation, save: Callable[[], None]
+    root: Path,
+    adapter: Adapter,
+    ctx: Context,
+    record: Observation,
+    save: Callable[[], None],
+    source: Run | None = None,
 ) -> None:
-    r = Reader(root, snapshot=True)
     qs = {q.id: q for q in record.rubric.questions}
     done = {(a.subject, a.question) for a in record.answers}
     pending = {(s, q.id) for s in record.subjects for q in qs.values() if q.scope == s.kind} - done
@@ -124,12 +131,22 @@ async def score(
             if (subject, q.id) in pending and not ctx.stop.is_set():
                 await report.answer(subject, q.id, {"unavailable": reason}, Method())
 
-    groups: dict[tuple[str, ...], list[Evidence]] = {}
-    for s in record.subjects:
-        names = tuple(k for k in qs if (s, k) in pending)
-        if names:
-            groups.setdefault(names, []).append(evidence(r, s))
+    subjects = list(record.subjects)
+    final = source if source and source.ended_at else None
+
+    def collect() -> dict[tuple[str, ...], list[Evidence]]:
+        reader = Reader(root, snapshot=True)
+        groups: dict[tuple[str, ...], list[Evidence]] = {}
+        for subject in subjects:
+            names = tuple(k for k in qs if (subject, k) in pending)
+            if names:
+                groups.setdefault(names, []).append(evidence(reader, subject, final))
+        return groups
+
+    groups = await asyncio.to_thread(collect)
     for keys, items in groups.items():
+        if ctx.stop.is_set():
+            return
         ctx.read_paths = [p for e in items for p in e.files]
         await adapter.observe(ctx, [qs[k] for k in keys], items, report)
     if pending and not ctx.stop.is_set():
