@@ -126,7 +126,7 @@ def project(tmp_path, monkeypatch):
     )
     Adapter.template = tmp_path / "example.json"
     Adapter.template.write_text("{}")
-    return Engine({}), Reader(tmp_path), ReviewStore(tmp_path / "reviews")
+    return Engine({}), Reader(tmp_path), ReviewStore()
 
 
 def attempts_for(reader, cid):
@@ -1005,6 +1005,88 @@ async def test_shared_files_survive_correction_reopen_and_stop_without_directory
 
 
 @pytest.mark.asyncio
+async def test_review_files_stay_in_their_project_until_discard_or_restart(tmp_path):
+    from loam.adapter import Prepared
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class Capture(Adapter):
+        async def prepare(self, ctx, source, basis):
+            artifact = ctx.write_paths[0] / "graph.json"
+            artifact.write_text(source.read_text())
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+            return Prepared(artifact)
+
+    async def prepare(store, name):
+        root = tmp_path / name
+        root.mkdir(exist_ok=True)
+        source = root / "source.json"
+        source.write_text(name)
+        review = await store.prepare(root, Capture(), {}, {"path": source.name}, None)
+        assert review["artifact"].is_relative_to(root / ".loam" / "reviews")
+        return review
+
+    store = ReviewStore()
+    pending = asyncio.create_task(prepare(store, "one"))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    second = await prepare(store, "one")
+    release.set()
+    first = await pending
+    assert first["artifact"].read_text() == "one"
+    other = await prepare(store, "two")
+    store.discard(tmp_path / "one", first["handle"])
+    assert not first["artifact"].exists()
+    assert second["artifact"].read_text() == "one"
+    assert other["artifact"].read_text() == "two"
+
+    fresh = await prepare(ReviewStore(), "one")
+    assert not second["artifact"].exists()
+    assert fresh["artifact"].read_text() == "one"
+    assert other["artifact"].read_text() == "two"
+
+
+@pytest.mark.asyncio
+async def test_failed_and_unresolved_preparations_release_partial_files(project):
+    from loam.adapter import Prepared
+
+    class Incomplete(Adapter):
+        async def prepare(self, ctx, source, basis):
+            (ctx.write_paths[0] / "partial.json").write_text("private")
+            if ctx.settings.get("fail"):
+                raise OSError("no space")
+            return Prepared(None, unresolved=[{"field": "source.path", "message": "invalid"}])
+
+    _, reader, store = project
+    root = reader.root
+    source = {"path": "example.json"}
+    review = await store.prepare(root, Incomplete(), {}, source, None)
+    assert not review["handle"]
+    assert not list(root.rglob("partial.json"))
+    with pytest.raises(OSError, match="no space"):
+        await store.prepare(root, Incomplete(), {"fail": True}, source, None)
+    assert not list(root.rglob("partial.json"))
+
+
+@pytest.mark.asyncio
+async def test_linked_review_directory_cannot_write_or_sweep_another_project(tmp_path):
+    from loam.client import Refused
+
+    other = tmp_path / "other"
+    retained = other / ("a" * 32) / "graph.json"
+    retained.parent.mkdir(parents=True)
+    retained.write_text("{}")
+    root = tmp_path / "project"
+    (root / ".loam").mkdir(parents=True)
+    (root / ".loam" / "reviews").symlink_to(other)
+    with pytest.raises(Refused, match="Review scratch"):
+        await ReviewStore().prepare(root, Adapter(), {}, {"path": str(retained)}, None)
+    assert retained.read_text() == "{}"
+
+
+@pytest.mark.asyncio
 async def test_relative_review_reuses_one_original_and_snapshots_layout_on_retry(project):
     from loam.adapter import Companion, Prepared
     from loam.client import Refused
@@ -1037,6 +1119,7 @@ async def test_relative_review_reuses_one_original_and_snapshots_layout_on_retry
         review = await reviews.prepare(root, Capture(), {}, source, None)
         request = {"source": {"kind": "import", "handle": review["handle"]}}
         cid = engine.submit(reader, Capture(), "change", request, reviews)["id"]
+        assert not list((root / ".loam" / "reviews").rglob("graph.json"))
         await engine.jobs[root, cid].task
         change = reader.change(cid)
         assert change.outcome == "completed"

@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-import tempfile
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from importlib.metadata import entry_points
@@ -30,8 +29,7 @@ from .storage import atomic, read_json, uid, write
 
 app = FastAPI()
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
-scratch = tempfile.TemporaryDirectory(prefix="loam-")
-reviews = ReviewStore(Path(scratch.name))
+reviews = ReviewStore()
 config = Path(os.getenv("LOAM_HOME", str(Path.home() / ".loam"))) / "config.json"
 settings = read_json(config) if config.exists() else {}
 engine = Engine(settings)

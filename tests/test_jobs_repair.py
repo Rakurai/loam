@@ -34,8 +34,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(Work, "perform", idle)
     reader = Reader(tmp_path / "p")
-    reviews = ReviewStore(tmp_path / "reviews")
-    artifact = tmp_path / "reviews" / "h" / "workflow.json"
+    reviews = ReviewStore()
+    artifact = reader.root / ".loam" / "reviews" / "h" / "workflow.json"
     artifact.parent.mkdir(parents=True)
     artifact.write_text("{}")
     reviews.handles[reader.root, "h"] = (None, Prepared(artifact))

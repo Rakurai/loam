@@ -1,10 +1,11 @@
 """Service-owned reviews. One handle retains one independently captured candidate."""
 
 import asyncio
+import re
 import shutil
 from pathlib import Path
 
-from .adapter import Adapter, Companion, Context, Object, Prepared
+from .adapter import Adapter, Basis, Companion, Context, Object, Prepared
 from .client import Refused
 from .models import Change
 from .models import Companion as SavedCompanion
@@ -15,6 +16,18 @@ from .storage import basis, bindings, copy, diff, refs, uid
 
 def error(field: str, message: str) -> Refused:
     return Refused([{"field": field, "message": message}])
+
+
+def review_scratch(root: Path) -> Path:
+    """Return the project's review scratch folder, refusing links that leave the project."""
+    folder = root / ".loam" / "reviews"
+    try:
+        resolved = folder.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise error("project", "Cannot resolve review scratch") from exc
+    if resolved != folder:
+        raise error("project", "Review scratch must stay inside the project")
+    return folder
 
 
 def shared_original(root: Path, scratch: Path, companion: Companion) -> Path:
@@ -40,17 +53,63 @@ def retained_companions(root: Path, change: Change, field: str) -> list[Companio
 
 
 class ReviewStore:
-    def __init__(self, directory: Path):
-        self.directory = directory.resolve()
+    """Captures live under each project's `.loam/reviews` and are cleaned when released."""
+
+    def __init__(self) -> None:
         self.handles: dict[tuple[Path, str], tuple[str | None, Prepared]] = {}
+        self.preparing: set[tuple[Path, str]] = set()
+
+    async def _sweep(self, root: Path, scratch: Path) -> None:
+        """One service owns the project. Only unclaimed capture directories are stale."""
+        if not scratch.is_dir():
+            return
+        for entry in await asyncio.to_thread(lambda: list(scratch.iterdir())):
+            key = (root, entry.name)
+            if key in self.handles or key in self.preparing:
+                continue
+            if re.fullmatch(r"[0-9a-f]{32}", entry.name):
+                await asyncio.to_thread(shutil.rmtree, entry, ignore_errors=True)
 
     async def prepare(
         self, root: Path, adapter: Adapter, settings: Object, source: Object, parent: Change | None
     ) -> Object:
         b = basis(root, parent)
+        scratch = review_scratch(root)
+        await self._sweep(root, scratch)
         handle = uid()
-        folder = self.directory / handle
+        folder = scratch / handle
         folder.mkdir(parents=True)
+        key = (root, handle)
+        self.preparing.add(key)
+        try:
+            p = await self._capture(root, folder, adapter, settings, source, b)
+            result = {
+                "handle": handle if p.artifact else None,
+                "artifact": p.artifact,
+                "inputs": refs(root, p.inputs),
+                "controls": p.controls,
+                "companions": [{"role": c.role, "path": c.path} for c in p.companions],
+                "diff": diff(b.artifact if b else None, p.artifact) if p.artifact else [],
+                "unresolved": p.unresolved,
+                "warnings": p.warnings,
+            }
+            if p.artifact is not None:
+                self.handles[key] = (parent.id if parent else None, p)
+            return result
+        finally:
+            self.preparing.remove(key)
+            if key not in self.handles:
+                shutil.rmtree(folder, ignore_errors=True)
+
+    async def _capture(
+        self,
+        root: Path,
+        folder: Path,
+        adapter: Adapter,
+        settings: Object,
+        source: Object,
+        b: Basis | None,
+    ) -> Prepared:
         if "submission_of" in source:
             c = Reader(root, snapshot=True).change(source["submission_of"])
             saved = c.submission.source.get("path")
@@ -88,19 +147,8 @@ class ReviewStore:
             p = await adapter.prepare(ctx, path, b)
         for companion in p.companions:
             if companion.shared:
-                shared_original(root, self.directory, companion)
-        if p.artifact is not None:
-            self.handles[root, handle] = (parent.id if parent else None, p)
-        return {
-            "handle": handle if p.artifact else None,
-            "artifact": p.artifact,
-            "inputs": refs(root, p.inputs),
-            "controls": p.controls,
-            "companions": [{"role": c.role, "path": c.path} for c in p.companions],
-            "diff": diff(b.artifact if b else None, p.artifact) if p.artifact else [],
-            "unresolved": p.unresolved,
-            "warnings": p.warnings,
-        }
+                shared_original(root, folder.parent, companion)
+        return p
 
     def get(self, root: Path, handle: str, parent: str | None) -> Prepared:
         capture = self.handles.get((root, handle))
@@ -117,7 +165,11 @@ class ReviewStore:
     def consume(self, root: Path, handle: str) -> None:
         """Release a capture once its change record is durable."""
         self.handles.pop((root, handle), None)
-        shutil.rmtree(self.directory / handle, ignore_errors=True)
+        try:
+            folder = review_scratch(root) / handle
+        except Refused:
+            return
+        shutil.rmtree(folder, ignore_errors=True)
 
     def stage(self, root: Path, handle: str, change: Change) -> None:
         """Copy the capture into the change; the handle stays valid until consume."""
@@ -125,11 +177,12 @@ class ReviewStore:
         assert prepared.artifact
         folder = root / "changes" / change.id / "companions"
         source = folder / "source" / prepared.artifact.name
+        scratch = review_scratch(root)
         copy(prepared.artifact, source)
         change.submission.source = {"path": str(source.relative_to(root))}
         for i, c in enumerate(prepared.companions):
             if c.shared:
-                target = shared_original(root, self.directory, c)
+                target = shared_original(root, scratch, c)
             else:
                 target = folder / str(i) / c.path.name
                 copy(c.path, target)
